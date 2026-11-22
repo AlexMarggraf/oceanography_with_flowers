@@ -17,6 +17,7 @@ oceanography_with_flowers/weights/
 
 # wandb
 oceanography_with_flowers/wandb/
+wandb/
 
 # images
 oceanography_with_flowers/img/

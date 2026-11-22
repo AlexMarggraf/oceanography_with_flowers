@@ -17,6 +17,7 @@ class Pactcs30Dataset(Dataset):
 
     Args:
         path (str): Path to the stored data
+        model_name (str): Name of Model, ("fno", "flower", "cnunet", "scot", "gaot")
         data_vars ([str]): All variables needed from the dataset
         pred_vars ([str]): All variables that should be predicted
         pad ((int, int)) | None: How much the image needs to be padded
@@ -32,6 +33,7 @@ class Pactcs30Dataset(Dataset):
     def __init__(
         self,
         path,
+        model_name,
         pred_vars,
         meta_vars,
         pad,
@@ -40,14 +42,13 @@ class Pactcs30Dataset(Dataset):
         keep_raw=["mask_rho", "angle"],
         timespan=[2010],
         depth=1,
-        grid=True,
-        latent_dim=(256, 256)
+        latent_dim=(64, 64)
     ):
         self.pred_vars = pred_vars
         self.delta = delta
         self.rollout = rollout
         self.pad = pad
-        self.grid = grid
+        self.grid = False if model_name == "gaot" else True
         self.latent_dim = latent_dim
         logging.info(f"delta: {delta}")
         logging.info(f"rollout: {rollout}")
@@ -71,69 +72,118 @@ class Pactcs30Dataset(Dataset):
         self.lon_rho = dataset["lon_rho"]
 
         self.len = dataset.sizes["time"]
-        coast_mask = torch.from_numpy(dataset["mask_rho"].values)
-        meta_vars = [v for v in meta_vars if v != "mask_rho"] + ["lat_rho", "lon_rho"]
 
-        if grid:
-            self.bool_coast_mask = coast_mask.bool()
-            # time and data are stored seperately to prevent slicing
-            self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
-            self.time = torch.empty((self.len, 2, *coast_mask.shape))
+        # store metadata and real / latent grid for gaot
+        # flower, cnunet, and scot seem to prefere positional encodings,
+        # fno seems to performe worse. Gaot should not get positional 
+        # encodings since it creates its own ones.
+        match model_name:
+            case "flower" | "cnunet" | "scot":
+                coast_mask = torch.from_numpy(dataset["mask_rho"].values)
+                self.bool_coast_mask = coast_mask.bool()
 
-            metadata = [coast_mask]
+                # time and data are stored seperately to prevent slicing
+                self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
+                self.time = torch.empty((self.len, 2, *coast_mask.shape))
 
-            for v in meta_vars:
-                tensor = torch.from_numpy(dataset[v].values)
-                metadata.append(tensor)
+                h_xi = torch.from_numpy(dataset["dx"].values)
+                h_eta = torch.from_numpy(dataset["dy"].values)
 
-            self.metadata = torch.stack(metadata)
-            # shape should be [Rollout, metadata.shape]
-            self.metadata = self.metadata.expand(rollout, *self.metadata.shape)
-        else:
-            coast_mask = coast_mask.flatten()
-            self.bool_coast_mask = coast_mask.bool()
+                lat = torch.from_numpy(self.lat_rho.values)
+                lon = torch.from_numpy(self.lon_rho.values)
+                angle = torch.from_numpy(dataset["angle"].values)
+                area = torch.from_numpy(dataset["dA"].values)
 
-            # time and data are stored seperately to prevent slicing
-            self.data = torch.empty((self.len, *coast_mask.shape, len(pred_vars),))
-            self.time = torch.empty((self.len, *coast_mask.shape, 2))
+                # coast_mask, scaling, and rotation of grid
+                metadata = torch.stack(
+                    [
+                        h_xi * torch.cos(angle),
+                        h_xi * torch.sin(angle),
+                        -h_eta * torch.sin(angle),
+                        h_eta * torch.cos(angle),
+                        coast_mask,
+                        area,
+                        lat,
+                        lon,
+                    ]
+                )
 
-            metadata = [coast_mask]
+                self.metadata = metadata.expand(rollout, *metadata.shape)
+            case "fno":
+                coast_mask = torch.from_numpy(dataset["mask_rho"].values)
+                self.bool_coast_mask = coast_mask.bool()
 
-            for v in meta_vars:
-                metadata.append(torch.from_numpy(dataset[v].values).flatten())
+                # time and data are stored seperately to prevent slicing
+                self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
+                self.time = torch.empty((self.len, 2, *coast_mask.shape))
 
-            self.metadata = torch.stack(metadata)
-            # shape should be [Rollout, metadata.shape]
-            self.metadata = self.metadata.expand(rollout, *self.metadata.shape)
+                h_xi = torch.from_numpy(dataset["dx"].values)
+                h_eta = torch.from_numpy(dataset["dy"].values)
 
-            # latent gridpoints for gaot
-            x_latent_steps = torch.linspace(-1, 1, latent_dim[0])
-            y_latent_steps = torch.linspace(-1, 1, latent_dim[1])
+                lat = torch.from_numpy(self.lat_rho.values)
+                lon = torch.from_numpy(self.lon_rho.values)
+                angle = torch.from_numpy(dataset["angle"].values)
+                area = torch.from_numpy(dataset["dA"].values)
 
-            x_latent_grid, y_latent_grid = torch.meshgrid(x_latent_steps, y_latent_steps, indexing="ij")
-            x_latent_grid = x_latent_grid.flatten()
-            y_latent_grid = y_latent_grid.flatten()
+                # coast_mask, scaling, and rotation of grid
+                metadata = torch.stack(
+                    [
+                        coast_mask,
+                        angle,
+                        h_xi,
+                        h_eta,
+                        area,
+                        lat,
+                        lon
+                    ]
+                )
 
-            self.latent_grid = torch.stack([x_latent_grid, y_latent_grid], dim=-1)
+                self.metadata = metadata.expand(rollout, *metadata.shape)
+            case "gaot":
+                coast_mask = torch.from_numpy(dataset["mask_rho"].values).flatten()
+                self.bool_coast_mask = coast_mask.bool()
 
-            # longitude and latitude grid for geometric embeddings
-            lon_min = np.min(dataset["lon_rho"])
-            lon_max = np.max(dataset["lon_rho"])
-            lat_min = np.min(dataset["lat_rho"])
-            lat_max = np.max(dataset["lat_rho"])
+                # time and data are stored seperately to prevent slicing
+                self.data = torch.empty((self.len, *coast_mask.shape, len(pred_vars),))
+                self.time = torch.empty((self.len, *coast_mask.shape, 2))
 
-            # mapping lat / lon onto [-1, 1]^2
-            lon_normal = 2 * (dataset["lon_rho"] - lon_min) / (lon_max - lon_min) - 1
-            lat_normal = 2 * (dataset["lat_rho"] - lat_min) / (lat_max - lat_min) - 1
-            x_real_grid = torch.from_numpy(lon_normal.values)
-            y_real_grid = torch.from_numpy(lat_normal.values)
-            x_real_grid = x_real_grid.flatten()
-            y_real_grid = y_real_grid.flatten()
+                h_xi = torch.from_numpy(dataset["dx"].values).flatten()
+                h_eta = torch.from_numpy(dataset["dy"].values).flatten()
 
-            self.real_grid = torch.stack([x_real_grid, y_real_grid], dim=-1)
+                angle = torch.from_numpy(dataset["angle"].values).flatten()
+                area = torch.from_numpy(dataset["dA"].values).flatten()
 
-            logging.info(f"latent grid shape: {self.latent_grid.shape}")
-            logging.info(f"real grid shape: {self.real_grid.shape}")
+                # no positional encodings since gaot calculates its own ones
+                metadata = torch.stack(
+                    [
+                        coast_mask,
+                        angle,
+                        h_xi,
+                        h_eta,
+                        area,
+                    ], dim=-1
+                )
+                
+                self.metadata = metadata.expand(rollout, *metadata.shape)
+
+                # latent gridpoints
+                x_latent_steps = torch.linspace(-1, 1, latent_dim[0])
+                y_latent_steps = torch.linspace(-1, 1, latent_dim[1])
+
+                x_latent_grid, y_latent_grid = torch.meshgrid(x_latent_steps, y_latent_steps, indexing="ij")
+                x_latent_grid = x_latent_grid.flatten()
+                y_latent_grid = y_latent_grid.flatten()
+
+                self.latent_grid = torch.stack([x_latent_grid, y_latent_grid], dim=-1)
+
+                # real x and y grids
+                x_real_grid = torch.from_numpy(dataset["lon_rho"].values).flatten()
+                y_real_grid = torch.from_numpy(dataset["lat_rho"].values).flatten()
+
+                self.real_grid = torch.stack([x_real_grid, y_real_grid], dim=-1)
+
+                logging.info(f"latent grid shape: {self.latent_grid.shape}")
+                logging.info(f"real grid shape: {self.real_grid.shape}")
 
         logging.info(f"bool coast mask shape: {self.bool_coast_mask.shape}")
         logging.info(f"metadata shape: {self.metadata.shape}")
@@ -149,14 +199,14 @@ class Pactcs30Dataset(Dataset):
             base_time = torch.full((row, col), 2*torch.pi*datapoint["time"].item())
 
             # sinusoidal encodings such that jan 1. is the same as dec 31.
-            if grid:
+            if self.grid:
                 self.time[idx] = torch.stack(
                     [
                         torch.sin(base_time),
                         torch.cos(base_time)
                     ]
                 )
-            if not grid:
+            if not self.grid:
                 base_time = base_time.flatten()
                 self.time[idx] = torch.stack(
                     [
@@ -170,7 +220,7 @@ class Pactcs30Dataset(Dataset):
 
             features = []
             
-            if grid:
+            if self.grid:
                 for v in pred_vars:
                     features.append(torch.from_numpy(datapoint[v].values))
 
@@ -203,19 +253,9 @@ class Pactcs30Dataset(Dataset):
         time = torch.stack([self.time[i] for i in time_steps])
 
         if self.grid:
-            metadata = torch.cat(
-                [
-                    self.metadata,
-                    time
-                ], dim=1
-            )
+            metadata = torch.cat([self.metadata, time], dim=1)
         else:
-            metadata = torch.cat(
-                [
-                    self.metadata,
-                    time
-                ], dim=-1
-            )
+            metadata = torch.cat([self.metadata, time], dim=-1)
                 
         return feature, label, metadata
 
@@ -361,22 +401,32 @@ class Pactcs30Dataset(Dataset):
         for v in var_norm:
             new[v] = (new[v] - self.mean[v]) / self.std[v]
 
+        # needed for plotting later
+        lat_attrs = new["lat_rho"].attrs
+        lon_attrs = new["lon_rho"].attrs
+
+        # normalize longitude and latitude
+        self.lon_min = np.min(new["lon_rho"])
+        self.lon_max = np.max(new["lon_rho"])
+        self.lat_min = np.min(new["lat_rho"])
+        self.lat_max = np.max(new["lat_rho"])
+
+        # mapping lat / lon onto [-1, 1]^2
+        lon_normal = 2 * (new["lon_rho"] - self.lon_min) / (self.lon_max - self.lon_min) - 1
+        lat_normal = 2 * (new["lat_rho"] - self.lat_min) / (self.lat_max - self.lat_min) - 1
+
         # Pad data if model reduces spatial dimensions during forward pass
         if pad is not None:
             x_pad, y_pad = pad
 
-            # needed for plotting later
-            lat_attrs = new["lat_rho"].attrs
-            lon_attrs = new["lon_rho"].attrs
-
-            lat_pad = new["lat_rho"].pad(
+            lat_pad = lat_normal.pad(
                 eta_rho=(x_pad, x_pad),
                 xi_rho=(y_pad, y_pad),
                 mode="constant",
                 constant_values=0
             )
 
-            lon_pad = new["lon_rho"].pad(
+            lon_pad = lon_normal.pad(
                 eta_rho=(x_pad, x_pad),
                 xi_rho=(y_pad, y_pad),
                 mode="constant",
@@ -439,13 +489,15 @@ class Pactcs30Dataset(Dataset):
         dataset["mask_rho"] = self.mask_rho
         
         for v in pred_vars:
-            # reverse normalization and turn 0 back to nan for better plotting
+            # reverse normalization
             dataset[v] = (dataset[v] * self.std[v]) + self.mean[v]
-            dataset[v] =  dataset[v].where(dataset["mask_rho"] == 1)
-        
+
+        lon = (self.lon_max * self.lon_rho + self.lon_max - self.lon_min * self.lon_rho + self.lon_min) / 2
+        lat = (self.lat_max * self.lat_rho + self.lat_max - self.lat_min * self.lat_rho + self.lat_min) / 2
+
         dataset = dataset.assign_coords(
-            lat_rho=self.lat_rho,
-            lon_rho=self.lon_rho,
+            lon_rho=lon,
+            lat_rho=lat,
         )
     
         return dataset
@@ -457,6 +509,7 @@ class Pactcs30Dataset(Dataset):
         data_vars=None,
         scales=None,
         return_scales=False,
+        mask_coast=True
     ):
         """Plot pactcs30 dataset with consistent color scaling.
 
@@ -485,6 +538,9 @@ class Pactcs30Dataset(Dataset):
         for v in data_vars:
             fig, ax = plt.subplots(figsize=(8, 6))
             da = dataset[v]
+
+            if mask_coast:
+                da = da.where(dataset["mask_rho"] == 1)
 
             if self.pad is not None:
                 # reverse padding if applied for forward pass

@@ -241,7 +241,13 @@ class Pactcs30Trainer():
             wandb_path (str): Path to folder where weights and biases data is stored
         """
 
-        run = wandb.init(project=project_name, config=config, dir=wandb_path, reinit=True)
+        run = wandb.init(
+            project=project_name,
+            name=self.model_name,
+            config=config,
+            dir=wandb_path,
+            reinit=True
+        )
         weight_path = Path(f"{weight_path}/{self.model_name}/run_{run.id}")
         weight_path.mkdir(parents=True, exist_ok=True)
 

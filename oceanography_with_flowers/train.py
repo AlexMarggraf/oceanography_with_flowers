@@ -21,7 +21,7 @@ from oceanography_with_flowers.model import (
     ScOT,
     GAOT
 )
-from oceanography_with_flowers.data.satadet import Pactcs30Dataset
+from oceanography_with_flowers.data.dataset import Pactcs30Dataset
 from oceanography_with_flowers.trainer import Pactcs30Trainer
 from oceanography_with_flowers.gaot_config import ModelConfig
 
@@ -67,7 +67,6 @@ def main(model_path, data_path):
     epochs = model_cfg.epochs
 
     pad = None
-    grid = True
     gaot = False
     latent_dim = None
     
@@ -89,7 +88,6 @@ def main(model_path, data_path):
             config = OmegaConf.to_object(merged)
 
             model = GAOT(config=config).to(device)
-            grid = False
             gaot = True
             latent_dim = (model_cfg.model.latent_tokens_size[0], model_cfg.model.latent_tokens_size[1])
         case _:
@@ -117,13 +115,13 @@ def main(model_path, data_path):
             DataLoader(
                 Pactcs30Dataset(
                     path,
+                    model_name,
                     pred_vars,
                     meta_vars,
                     pad,
                     delta=delta,
                     rollout=ds_rollout,
                     timespan=ts,
-                    grid=grid,
                     latent_dim=latent_dim
                 ), 
                 batch_size=batch_size, 

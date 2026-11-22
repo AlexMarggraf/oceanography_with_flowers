@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader
 from omegaconf import OmegaConf
 from hydra.utils import instantiate
 from pathlib import Path
+from einops import rearrange
 
 from oceanography_with_flowers.model import (
     Pactcs30FNO,
@@ -84,6 +85,7 @@ class Tester:
     def __init__(
         self,
         model,
+        model_name,
         dl,
         loss_fns,
         device,
@@ -93,6 +95,7 @@ class Tester:
         gaot=False
     ):
         self.model = model
+        self.model_name = model_name
         self.dl = dl
         self.mask = dl.dataset.get_mask().squeeze()
         self.loss_fns = loss_fns
@@ -106,6 +109,23 @@ class Tester:
         if gaot:
             self.latent_grid = dl.dataset.get_latent_grid().to(device, non_blocking=True)
             self.real_grid = dl.dataset.get_real_grid().to(device, non_blocking=True)
+
+        if model_name == "flower":
+            warp_layer = model.encoder_blocks[0].shift_layer.self_warp
+            self.captured_warps = {}
+
+            def flow_hook(module, inputs, output):
+                flow = rearrange(
+                    output.detach().cpu(),
+                    "B (heads dir) H W -> B heads H W dir",
+                    heads=warp_layer.num_heads,
+                    dir=warp_layer.n_spatial_dims,
+                )
+
+                self.captured_warps["flow"] = flow
+                self.captured_warps["base_grid"] = warp_layer.base_grid.detach().cpu()
+
+            self.handle = warp_layer.flow_head.register_forward_hook(flow_hook)
 
     def test_model(self):
         samples = len(self.dl)
@@ -157,6 +177,14 @@ class Tester:
                     pred_valid = curr_state[:, :, self.mask]
                     label_valid = label[:, 0][:, :, self.mask]
                     
+                if self.first_pass and self.model_name == "flower":
+                    self.handle.remove()
+                    self.plot_warp_fields(
+                        self.captured_warps["flow"],
+                        self.captured_warps["base_grid"],
+                        self.img_path
+                    )
+
                     self.first_pass = False
 
                 for loss_fn in self.loss_fns:
@@ -225,6 +253,13 @@ class Tester:
                     scales=scales
                 )
 
+                self.dl.dataset.plot_dataset(
+                    step,
+                    f"{self.img_path}/day_{date}/step_pred_unmasked",
+                    scales=scales,
+                    mask_coast=False
+                )
+
             for (date, label) in zip(self.sample_days, rollout_label):
                 rollout_scales.append(
                     self.dl.dataset.plot_dataset(
@@ -241,7 +276,110 @@ class Tester:
                     scales=scales
                 )
 
+                self.dl.dataset.plot_dataset(
+                    rollout, 
+                    f"{self.img_path}/day_{date}/rollout_pred_unmasked", 
+                    scales=scales,
+                    mask_coast=False
+                )
+
         return step_loss, rollout_loss, total_loss
+
+    def plot_warp_fields(
+        self,
+        flow,
+        base_grid,
+        img_path,
+        batch_idx=0,
+        num_arrows=40,
+        shared_scale=True,
+        invert_y=False,
+        dpi=600
+    ):
+        """
+        Save each head's 2D warp field as an individual quiver PNG.
+
+        Args:
+            flow:         Tensor (B, num_heads, H, W, 2) from Step 1
+            base_grid:    Tensor (H, W, 2) from Step 1
+            img_path:     Directory where PNGs will be written
+            batch_idx:    Sample index in the batch to visualize
+            num_arrows:   Number of arrows per spatial dimension (spanning -1 to 1)
+            shared_scale: If True, all PNGs share arrow length scaling for fair comparison
+            invert_y:     Set True if row 0 is the top of your image (e.g., North-up arrays)
+            dpi:          Output image resolution
+        """
+
+        img_path = Path(img_path) / "warp_heads"
+        img_path.mkdir(parents=True, exist_ok=True)
+
+        f = flow[batch_idx].numpy()
+        grid = base_grid.numpy()
+
+        num_heads = f.shape[0]
+        H, W = grid.shape[:2]
+
+        # Evenly spaced integer indices guaranteed to hit both -1 (0) and +1 (H-1 / W-1)
+        idx_y = np.round(np.linspace(0, H - 1, min(H, num_arrows))).astype(int)
+        idx_x = np.round(np.linspace(0, W - 1, min(W, num_arrows))).astype(int)
+
+        grid_sub = grid[idx_y][:, idx_x]
+        f_sub = f[:, idx_y][:, :, idx_x]
+
+        X = grid_sub[..., 0]
+        Y = grid_sub[..., 1]
+        U_all = f_sub[..., 0]  # dx (along W)
+        V_all = f_sub[..., 1]  # dy (along H)
+        mag_all = np.hypot(U_all, V_all)
+
+        # Shared color scale across all heads so weak heads don't look artificially strong
+        vmax = float(np.percentile(mag_all, 99))
+        vmax = vmax if vmax > 0 else 1.0
+        norm = plt.Normalize(vmin=0.0, vmax=vmax)
+
+        # Shared arrow scale: maps the 99th-percentile vector to ~1.5x the subsampled grid spacing
+        if shared_scale:
+            dx_grid = abs(X[0, -1] - X[0, 0]) / (X.shape[1] - 1) if X.shape[1] > 1 else 1.0
+            dy_grid = abs(Y[-1, 0] - Y[0, 0]) / (Y.shape[0] - 1) if Y.shape[0] > 1 else 1.0
+            grid_step = min(dx_grid, dy_grid)
+            quiver_scale = vmax / (1.5 * grid_step)
+        else:
+            quiver_scale = None  # auto-scale each head independently
+
+        for head_idx in range(num_heads):
+            fig, ax = plt.subplots(figsize=(8, 6))
+
+            q = ax.quiver(
+                X,
+                Y,
+                U_all[head_idx],
+                V_all[head_idx],
+                mag_all[head_idx],
+                cmap="viridis",
+                norm=norm,
+                angles="xy",
+                scale_units="xy",
+                scale=quiver_scale,
+                pivot="mid",
+            )
+
+            ax.set_title(
+                f"Warp Fields of First Warp Head {head_idx:02d} "
+                f"(mean |Δ|={mag_all[head_idx].mean():.3f}, max={mag_all[head_idx].max():.3f})"
+            )
+            ax.set_xlabel("x (normalized)")
+            ax.set_ylabel("y (normalized)")
+            ax.set_xlim(-1.12, 1.12)
+            ax.set_ylim(-1.12, 1.12)
+            ax.set_aspect("equal")
+
+            if invert_y:
+                ax.invert_yaxis()
+
+            fig.colorbar(q, ax=ax, label="|Δx| (grid units)")
+            fig.tight_layout()
+            fig.savefig(img_path / f"head_{head_idx:02d}.png", dpi=dpi)
+            plt.close(fig)
 
 def plot_loss(loss_data, loss_titles, img_path):
     img_path = Path(img_path)
@@ -291,11 +429,10 @@ def main(model_path, data_path):
     batch_size = model_cfg.batch_size
 
     img_path = f"{test_path}/img/{model_name}/{run_id}"
-    weight_path = f"{weight_path}{run_id}/best_loss.pt"
+    weight_path = f"{weight_path}/{model_name}/run_{run_id}/best_loss.pt"
     loss_fns = [instantiate(data_cfg.nrmse), instantiate(data_cfg.vrmse)]
 
     pad = None
-    grid = True
     gaot = False
     latent_dim = None
 
@@ -317,7 +454,6 @@ def main(model_path, data_path):
             config = OmegaConf.to_object(merged)
 
             model = GAOT(config=config).to(device)
-            grid = False
             gaot = True
             latent_dim = (model_cfg.model.latent_tokens_size[0], model_cfg.model.latent_tokens_size[1])
         case _:
@@ -337,13 +473,13 @@ def main(model_path, data_path):
     dl = DataLoader(
         Pactcs30Dataset(
             path,
+            model_name,
             pred_vars,
             meta_vars,
             pad,
             delta=delta,
             rollout=rollout,
             timespan=timespan,
-            grid=grid,
             latent_dim=latent_dim
         ),
         batch_size=batch_size,
@@ -352,6 +488,7 @@ def main(model_path, data_path):
 
     tester = Tester(
         model,
+        model_name,
         dl,
         loss_fns,
         device,
@@ -366,7 +503,6 @@ def main(model_path, data_path):
     loss_data = [step_loss, rollout_loss, total_loss]
     titles = ["step_loss", "rollout_loss", "total_loss"]
 
-    plot_loss(loss_data, titles, img_path)
     for (title, data) in zip(titles, loss_data):
         print(f"{title}:")
 
@@ -374,6 +510,9 @@ def main(model_path, data_path):
             print(f"{name}: {sum(values) / len(values)}")
         
         print("")
+    
+    if model_name == "flower":
+        plot_loss(loss_data, titles, img_path)
 
 if __name__ == "__main__":
     logging.basicConfig(

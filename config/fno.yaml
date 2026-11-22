@@ -1,6 +1,6 @@
-project_name: "rollout" # the weights and biases project name
+project_name: "gaot_test" # the weights and biases project name
 model_name: "fno"
-epochs: 20
+epochs: 1
 batch_size: 4
 
 model:
