@@ -5,6 +5,7 @@ import argparse
 import sys
 import os
 import logging
+import neuralop
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
@@ -111,7 +112,7 @@ class Tester:
             self.real_grid = dl.dataset.get_real_grid().to(device, non_blocking=True)
 
         if model_name == "flower":
-            warp_layer = model.encoder_blocks[0].shift_layer.self_warp
+            warp_layer = model.encoder_blocks[1].shift_layer.self_warp
             self.captured_warps = {}
 
             def flow_hook(module, inputs, output):
@@ -179,12 +180,6 @@ class Tester:
                     
                 if self.first_pass and self.model_name == "flower":
                     self.handle.remove()
-                    self.plot_warp_fields(
-                        self.captured_warps["flow"],
-                        self.captured_warps["base_grid"],
-                        self.img_path
-                    )
-
                     self.first_pass = False
 
                 for loss_fn in self.loss_fns:
@@ -210,12 +205,12 @@ class Tester:
                     # mask actual values since loss can't be masked
                     # also transpose such that shape is [B, C, N]
                     pred_valid = curr_state[:, self.mask, :].transpose(1, 2)
-                    label_valid = label[:, 0][:, self.mask, :].transpose(1, 2)
+                    label_valid = label[:, 1][:, self.mask, :].transpose(1, 2)
                 else:
                     # mask actual values since loss can't be masked
                     # shape is [B, C, N] afterwards
                     pred_valid = curr_state[:, :, self.mask]
-                    label_valid = label[:, 0][:, :, self.mask]
+                    label_valid = label[:, 1][:, :, self.mask]
 
                 for loss_fn in self.loss_fns:
                     loss = loss_fn(pred_valid, label_valid)
@@ -234,174 +229,96 @@ class Tester:
             rollout = [self.dl.dataset.tensor_to_dataset(t) for t in rollout_pred]
             rollout_label = [self.dl.dataset.tensor_to_dataset(t) for t in rollout_label]
 
-            step_scales = []
-            rollout_scales = []
-
-            for (date, label) in zip(self.sample_days, step_label):
-                step_scales.append(
-                    self.dl.dataset.plot_dataset(
-                        label,
-                        f"{self.img_path}/day_{date}/step_label",
-                        return_scales=True
-                    )
+            for (date, label, pred) in zip(self.sample_days, step_label, step):
+                scales = self.dl.dataset.plot_dataset(
+                    label,
+                    f"{self.img_path}/day_{date}/step_label",
+                    return_scales=True
                 )
 
-            for (date, step, scales) in zip(self.sample_days, step, step_scales):
                 self.dl.dataset.plot_dataset(
-                    step,
+                    pred,
                     f"{self.img_path}/day_{date}/step_pred",
                     scales=scales
                 )
 
                 self.dl.dataset.plot_dataset(
-                    step,
+                    pred,
                     f"{self.img_path}/day_{date}/step_pred_unmasked",
                     scales=scales,
-                    mask_coast=False
+                    mask_coast=False,
+                    curvilinear=True
                 )
 
-            for (date, label) in zip(self.sample_days, rollout_label):
-                rollout_scales.append(
-                    self.dl.dataset.plot_dataset(
-                        label, 
-                        f"{self.img_path}/day_{date}/rollout_label", 
-                        return_scales=True
-                    )
+                self.dl.dataset.plot_error(
+                    pred,
+                    label,
+                    f"{self.img_path}/day_{date}/step_pred_error"
                 )
 
-            for (date, rollout, scales) in zip(self.sample_days, rollout, rollout_scales):
+            
+            for (date, label, pred) in zip(self.sample_days, rollout_label, rollout):
+                scales = self.dl.dataset.plot_dataset(
+                    label,
+                    f"{self.img_path}/day_{date}/rollout_label",
+                    return_scales=True
+                )
+
                 self.dl.dataset.plot_dataset(
-                    rollout, 
-                    f"{self.img_path}/day_{date}/rollout_pred", 
+                    pred,
+                    f"{self.img_path}/day_{date}/rollout_pred",
                     scales=scales
                 )
 
                 self.dl.dataset.plot_dataset(
-                    rollout, 
-                    f"{self.img_path}/day_{date}/rollout_pred_unmasked", 
+                    pred,
+                    f"{self.img_path}/day_{date}/rollout_pred_unmasked",
                     scales=scales,
-                    mask_coast=False
+                    mask_coast=False,
+                    curvilinear=True
                 )
 
+                self.dl.dataset.plot_error(
+                    pred,
+                    label,
+                    f"{self.img_path}/day_{date}/rollout_pred_error"
+                )
+
+        if self.model_name == "flower":
+            self.dl.dataset.plot_warp_fields(
+                self.captured_warps["flow"],
+                self.captured_warps["base_grid"],
+                self.img_path,
+                dataset=step_label[0]
+            )
+
         return step_loss, rollout_loss, total_loss
-
-    def plot_warp_fields(
-        self,
-        flow,
-        base_grid,
-        img_path,
-        batch_idx=0,
-        num_arrows=40,
-        shared_scale=True,
-        invert_y=False,
-        dpi=600
-    ):
-        """
-        Save each head's 2D warp field as an individual quiver PNG.
-
-        Args:
-            flow:         Tensor (B, num_heads, H, W, 2) from Step 1
-            base_grid:    Tensor (H, W, 2) from Step 1
-            img_path:     Directory where PNGs will be written
-            batch_idx:    Sample index in the batch to visualize
-            num_arrows:   Number of arrows per spatial dimension (spanning -1 to 1)
-            shared_scale: If True, all PNGs share arrow length scaling for fair comparison
-            invert_y:     Set True if row 0 is the top of your image (e.g., North-up arrays)
-            dpi:          Output image resolution
-        """
-
-        img_path = Path(img_path) / "warp_heads"
-        img_path.mkdir(parents=True, exist_ok=True)
-
-        f = flow[batch_idx].numpy()
-        grid = base_grid.numpy()
-
-        num_heads = f.shape[0]
-        H, W = grid.shape[:2]
-
-        # Evenly spaced integer indices guaranteed to hit both -1 (0) and +1 (H-1 / W-1)
-        idx_y = np.round(np.linspace(0, H - 1, min(H, num_arrows))).astype(int)
-        idx_x = np.round(np.linspace(0, W - 1, min(W, num_arrows))).astype(int)
-
-        grid_sub = grid[idx_y][:, idx_x]
-        f_sub = f[:, idx_y][:, :, idx_x]
-
-        X = grid_sub[..., 0]
-        Y = grid_sub[..., 1]
-        U_all = f_sub[..., 0]  # dx (along W)
-        V_all = f_sub[..., 1]  # dy (along H)
-        mag_all = np.hypot(U_all, V_all)
-
-        # Shared color scale across all heads so weak heads don't look artificially strong
-        vmax = float(np.percentile(mag_all, 99))
-        vmax = vmax if vmax > 0 else 1.0
-        norm = plt.Normalize(vmin=0.0, vmax=vmax)
-
-        # Shared arrow scale: maps the 99th-percentile vector to ~1.5x the subsampled grid spacing
-        if shared_scale:
-            dx_grid = abs(X[0, -1] - X[0, 0]) / (X.shape[1] - 1) if X.shape[1] > 1 else 1.0
-            dy_grid = abs(Y[-1, 0] - Y[0, 0]) / (Y.shape[0] - 1) if Y.shape[0] > 1 else 1.0
-            grid_step = min(dx_grid, dy_grid)
-            quiver_scale = vmax / (1.5 * grid_step)
-        else:
-            quiver_scale = None  # auto-scale each head independently
-
-        for head_idx in range(num_heads):
-            fig, ax = plt.subplots(figsize=(8, 6))
-
-            q = ax.quiver(
-                X,
-                Y,
-                U_all[head_idx],
-                V_all[head_idx],
-                mag_all[head_idx],
-                cmap="viridis",
-                norm=norm,
-                angles="xy",
-                scale_units="xy",
-                scale=quiver_scale,
-                pivot="mid",
-            )
-
-            ax.set_title(
-                f"Warp Fields of First Warp Head {head_idx:02d} "
-                f"(mean |Δ|={mag_all[head_idx].mean():.3f}, max={mag_all[head_idx].max():.3f})"
-            )
-            ax.set_xlabel("x (normalized)")
-            ax.set_ylabel("y (normalized)")
-            ax.set_xlim(-1.12, 1.12)
-            ax.set_ylim(-1.12, 1.12)
-            ax.set_aspect("equal")
-
-            if invert_y:
-                ax.invert_yaxis()
-
-            fig.colorbar(q, ax=ax, label="|Δx| (grid units)")
-            fig.tight_layout()
-            fig.savefig(img_path / f"head_{head_idx:02d}.png", dpi=dpi)
-            plt.close(fig)
 
 def plot_loss(loss_data, loss_titles, img_path):
     img_path = Path(img_path)
     img_path.mkdir(parents=True, exist_ok=True)
 
-    for (title, data) in zip(loss_titles, loss_data):
-        plt.figure(figsize=(10, 5))
+    for title, data in zip(loss_titles, loss_data):
+        items = list(data.items())
+        fig, axes = plt.subplots(len(items), 1, figsize=(10, 4 * len(items)), sharex=True)
+        if len(items) == 1:
+            axes = [axes]
 
-        for name, values in data.items():
-            values = np.array(values)
+        for ax, (name, values) in zip(axes, items):
+            values = np.asarray(values)
             steps = np.arange(1, len(values) + 1)
 
-            plt.plot(steps, values, label=f"{name}")
-        
-        plt.xlabel("Batch")
-        plt.ylabel("Loss Value")
-        plt.title(f"Loss Values over Time")
-        plt.legend()
-        plt.grid(True)
-        plt.tight_layout()
-        plt.savefig(f"{img_path}/{title}", dpi=300, bbox_inches="tight")
-        plt.close()
+            ax.plot(steps, values)
+            ax.set_ylabel("Loss Value")
+            ax.set_title(f"{name}")
+            ax.legend()
+            ax.grid(True)
+
+        axes[-1].set_xlabel("Batch")
+        fig.suptitle("Loss Values over Time")
+        fig.tight_layout()
+        fig.savefig(img_path / f"{title}", dpi=300, bbox_inches="tight")
+        plt.close(fig)
 
 def main(model_path, data_path):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -414,7 +331,6 @@ def main(model_path, data_path):
     path = data_cfg.path
     weight_path = data_cfg.weight_path
     test_path = data_cfg.test_path
-    run_id = data_cfg.run_id
     meta_vars = data_cfg.meta_vars
     pred_vars = data_cfg.pred_vars
     split = data_cfg.split
@@ -426,9 +342,10 @@ def main(model_path, data_path):
 
     project_name = model_cfg.project_name
     model_name = model_cfg.model_name
+    run_id = model_cfg.run_id
     batch_size = model_cfg.batch_size
 
-    img_path = f"{test_path}/img/{model_name}/{run_id}"
+    img_path = f"{test_path}/{model_name}/{run_id}"
     weight_path = f"{weight_path}/{model_name}/run_{run_id}/best_loss.pt"
     loss_fns = [instantiate(data_cfg.nrmse), instantiate(data_cfg.vrmse)]
 
@@ -457,7 +374,35 @@ def main(model_path, data_path):
             gaot = True
             latent_dim = (model_cfg.model.latent_tokens_size[0], model_cfg.model.latent_tokens_size[1])
         case _:
-            model = instantiate(model_cfg.model).to(device)
+            #model = instantiate(model_cfg.model).to(device)
+
+            print("neuralop version:", neuralop.__version__, flush=True)
+            print("torch version:", torch.__version__, flush=True)
+
+            # 1. Save -> load round-trip on a fresh model
+            m1 = instantiate(model_cfg.model).to(device).eval()
+            torch.save(m1.state_dict(), "/tmp/fno_test.pt")
+
+            m2 = instantiate(model_cfg.model).to(device).eval()
+            sd = torch.load("/tmp/fno_test.pt", map_location=device, weights_only=True)
+            print("load_state_dict:", m2.load_state_dict(sd), flush=True)
+
+            # 2. Check for parameters missing from state_dict or mismatched after load
+            sd_keys = set(m1.state_dict().keys())
+            param_keys = set(dict(m1.named_parameters()).keys())
+            print("Params missing from state_dict:", param_keys - sd_keys, flush=True)
+
+            for (n1, p1), (n2, p2) in zip(m1.named_parameters(), m2.named_parameters()):
+                diff = (p1 - p2).abs().max().item()
+                if diff > 0:
+                    print(f"MISMATCH in {n1} ({p1.dtype}): max diff = {diff}", flush=True)
+
+            # 3. Check forward pass output
+            x = torch.randn(2, model_cfg.model.start_channels, 64, 64, device=device)
+            with torch.no_grad():
+                print("Forward pass max diff:", (m1(x) - m2(x)).abs().max().item(), flush=True)
+
+            return
 
     state_dict = torch.load(weight_path, map_location=device, weights_only=True)
     model.load_state_dict(state_dict)
@@ -503,16 +448,20 @@ def main(model_path, data_path):
     loss_data = [step_loss, rollout_loss, total_loss]
     titles = ["step_loss", "rollout_loss", "total_loss"]
 
+    loss_str = ""
+
     for (title, data) in zip(titles, loss_data):
-        print(f"{title}:")
+        loss_str += f"{title}:\n"
 
         for (name, values) in data.items():
-            print(f"{name}: {sum(values) / len(values)}")
+            loss_str += f"{name}: {sum(values) / len(values)}\n"
         
-        print("")
+        loss_str += "\n"
+        
+    with open(f"{img_path}/loss.txt", "w", encoding="utf-8") as f:
+        f.write(loss_str)
     
-    if model_name == "flower":
-        plot_loss(loss_data, titles, img_path)
+    plot_loss(loss_data, titles, img_path)
 
 if __name__ == "__main__":
     logging.basicConfig(

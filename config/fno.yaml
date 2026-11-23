@@ -1,6 +1,7 @@
-project_name: "gaot_test" # the weights and biases project name
+project_name: "rollout" # the weights and biases project name
 model_name: "fno"
-epochs: 1
+run_id: "fkpoatj1" # only needed for testing
+epochs: 20
 batch_size: 4
 
 model:

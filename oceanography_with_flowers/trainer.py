@@ -243,7 +243,6 @@ class Pactcs30Trainer():
 
         run = wandb.init(
             project=project_name,
-            name=self.model_name,
             config=config,
             dir=wandb_path,
             reinit=True

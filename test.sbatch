@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=test_test           #This is the name of your job
+#SBATCH --job-name=fno_test           #This is the name of your job
 #SBATCH --cpus-per-task=4                 #This is the number of cores reserved
 #SBATCH --mem-per-cpu=16G              #This is the memory reserved per core.
 
@@ -11,8 +11,8 @@
 #SBATCH --gres=gpu:1
 
 # Paths to STDOUT or STDERR files should be absolute or relative to current working directory
-#SBATCH --output=%x.out    #These are the STDOUT and STDERR files
-#SBATCH --error=%x.err
+#SBATCH --output=logs/%x_%j.out
+#SBATCH --error=logs/%x_%j.err
 
 #This job runs from the current working directory
 
@@ -35,4 +35,4 @@ export TORCHINDUCTOR_COMPILE_THREADS=1
 
 #add your command lines below
 #############################
-uv run oceanography_with_flowers/test.py --model-path config/flower.yaml --data-path config/test.yaml
+uv run oceanography_with_flowers/test.py --model-path config/fno.yaml --data-path config/test.yaml

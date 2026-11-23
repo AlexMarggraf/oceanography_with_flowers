@@ -1,6 +1,7 @@
-project_name: "gaot_test" # the weights and biases project name
+project_name: "rollout" # the weights and biases project name
 model_name: "gaot"
-epochs: 1
+run_id: "y216qfjt" # only needed for testing
+epochs: 20
 batch_size: 4
 
 model:
@@ -10,9 +11,9 @@ model:
   dim_out: 10
   args:
     magno:
-      radius: 0.033 # how large the radius is for the geometric embeddings, make sure to get full coverage of the data
+      radius: 0.00825 # how large the radius is for the geometric embeddings, make sure to get full coverage of the data
       hidden_size: 256
-      embedding_method: "statistical" # use pointnet or statistical embeddings
+      embedding_method: "pointnet" # use pointnet or geometric embeddings
     transformer:
       patch_size: 2
       hidden_size: 256

@@ -419,14 +419,14 @@ class Pactcs30Dataset(Dataset):
         if pad is not None:
             x_pad, y_pad = pad
 
-            lat_pad = lat_normal.pad(
+            lat_normal = lat_normal.pad(
                 eta_rho=(x_pad, x_pad),
                 xi_rho=(y_pad, y_pad),
                 mode="constant",
                 constant_values=0
             )
 
-            lon_pad = lon_normal.pad(
+            lon_normal = lon_normal.pad(
                 eta_rho=(x_pad, x_pad),
                 xi_rho=(y_pad, y_pad),
                 mode="constant",
@@ -440,10 +440,10 @@ class Pactcs30Dataset(Dataset):
                 constant_values=0
             )
 
-            new = new.assign_coords(
-                lat_rho=(lat_pad.dims, lat_pad.values, lat_attrs),
-                lon_rho=(lon_pad.dims, lon_pad.values, lon_attrs),
-            )
+        new = new.assign_coords(
+            lat_rho=(lat_normal.dims, lat_normal.values, lat_attrs),
+            lon_rho=(lon_normal.dims, lon_normal.values, lon_attrs),
+        )
 
         new = new.fillna(0)
         return new
@@ -509,7 +509,8 @@ class Pactcs30Dataset(Dataset):
         data_vars=None,
         scales=None,
         return_scales=False,
-        mask_coast=True
+        mask_coast=True,
+        curvilinear=False,
     ):
         """Plot pactcs30 dataset with consistent color scaling.
 
@@ -556,16 +557,28 @@ class Pactcs30Dataset(Dataset):
             if return_scales:
                 used_scales[v] = (vmin, vmax)
 
-            plot_kwargs = {
-                "ax": ax,
-                "x": "longitude",
-                "y": "latitude",
-                "center": False,
-                "cmap": "cmo.thermal",
-                "robust": True,
-                "vmin": vmin,
-                "vmax": vmax
-            }
+            if curvilinear:
+                plot_kwargs = {
+                        "ax": ax,
+                        "x": "xi_rho",
+                        "y": "eta_rho",
+                        "center": False,
+                        "cmap": "cmo.thermal",
+                        "robust": True,
+                        "vmin": vmin,
+                        "vmax": vmax
+                    }
+            else:
+                plot_kwargs = {
+                    "ax": ax,
+                    "x": "longitude",
+                    "y": "latitude",
+                    "center": False,
+                    "cmap": "cmo.thermal",
+                    "robust": True,
+                    "vmin": vmin,
+                    "vmax": vmax
+                }
 
             da.cf.plot(**plot_kwargs)
 
@@ -575,3 +588,254 @@ class Pactcs30Dataset(Dataset):
 
         if return_scales:
             return used_scales
+
+    def plot_error(
+        self,
+        pred,
+        label,
+        path,
+        data_vars=None,
+        error_type="signed",
+    ):
+        """Plot spatial error between predicted and label pactcs30 datasets.
+
+        Args:
+            pred (xarray.Dataset): Predicted dataset.
+            label (xarray.Dataset): Ground-truth dataset.
+            path (str | Path): Directory to save the plots.
+            data_vars (list[str], optional): Variables to plot. Defaults to `self.pred_vars`.
+            error_type (str, optional): `"signed"` (`pred - label`) or `"abs"` (`|pred - label|`).
+                Defaults to `"signed"`.
+            mask_coast (bool, optional): Masks land using `label["mask_rho"] == 1`. Defaults to True.
+        """
+        if data_vars is None:
+            data_vars = self.pred_vars
+
+        create_dir = Path(path)
+        create_dir.mkdir(parents=True, exist_ok=True)
+
+        for v in data_vars:
+            fig, ax = plt.subplots(figsize=(8, 6))
+
+            da = pred[v] - label[v]
+            if error_type == "abs":
+                da = np.abs(da)
+
+            # Preserve CF metadata dropped by arithmetic
+            da.attrs = label[v].attrs
+            da = da.where(label["mask_rho"] == 1)
+
+            if self.pad is not None:
+                x_pad, y_pad = self.pad
+                da = da.isel(eta_rho=slice(x_pad, -x_pad), xi_rho=slice(y_pad, -y_pad))
+
+            da.cf.plot(
+                ax=ax,
+                x="longitude",
+                y="latitude",
+                center=0 if error_type == "signed" else False,
+                cmap="cmo.balance" if error_type == "signed" else "cmo.amp",
+                robust=True,
+            )
+
+            title_suffix = "pred - label" if error_type == "signed" else "|pred - label|"
+            ax.set_title(f"{v} ({title_suffix})")
+            fig.savefig(create_dir / f"{v}_error.png", dpi=300, bbox_inches="tight")
+            plt.close(fig)
+
+    def plot_warp_fields(
+        self,
+        flow,
+        base_grid,
+        img_path,
+        dataset=None,
+        data_vars=None,
+        batch_idx=0,
+        max_heads=10,
+        max_arrows=100,
+        px_per_arrow=40,
+        shared_scale=True,
+        invert_y=False,
+        dpi=600,
+    ):
+        """Save the first `max_heads` 2D warp fields and overlay head 0 on ocean regions of dataset variables.
+
+        Args:
+            flow (Tensor): Warp flow of shape `(B, num_heads, H, W, 2)`.
+            base_grid (Tensor): Normalized grid of shape `(H, W, 2)`.
+            img_path (str | Path): Base directory where PNGs will be written.
+            dataset (xarray.Dataset, optional): Dataset to overlay the first warp head on.
+            data_vars (list[str], optional): Variables to plot. Defaults to `self.pred_vars`.
+            batch_idx (int, optional): Sample index in the batch. Defaults to 0.
+            max_heads (int, optional): Maximum number of warp heads to plot. Defaults to 10.
+            max_arrows (int | None, optional): Max arrows per spatial dimension. `None` plots all. Defaults to 60.
+            px_per_arrow (int, optional): Target pixels per arrow cell for figure sizing. Defaults to 40.
+            shared_scale (bool, optional): Share arrow scaling across heads. Defaults to True.
+            invert_y (bool, optional): Invert y-axis for North-up arrays. Defaults to False.
+            dpi (int, optional): Output image resolution. Defaults to 300.
+        """
+        base_path = Path(img_path)
+        heads_path = base_path / "warp_heads"
+        heads_path.mkdir(parents=True, exist_ok=True)
+
+        f = flow[batch_idx, :max_heads].detach().cpu().numpy()
+        grid = base_grid.detach().cpu().numpy()
+
+        num_heads = f.shape[0]
+        H, W = grid.shape[:2]
+
+        n_y = H if max_arrows is None else min(H, max_arrows)
+        n_x = W if max_arrows is None else min(W, max_arrows)
+        idx_y = np.round(np.linspace(0, H - 1, n_y)).astype(int)
+        idx_x = np.round(np.linspace(0, W - 1, n_x)).astype(int)
+
+        grid_sub = grid[idx_y][:, idx_x]
+        f_sub = f[:, idx_y][:, :, idx_x]
+
+        X = grid_sub[..., 0]
+        Y = grid_sub[..., 1]
+        U_all = f_sub[..., 0]  # dx (along W)
+        V_all = f_sub[..., 1]  # dy (along H)
+        mag_all = np.hypot(U_all, V_all)
+
+        # Shared color scale across plotted heads
+        vmax = float(np.percentile(mag_all, 99))
+        vmax = vmax if vmax > 0 else 1.0
+        norm = plt.Normalize(vmin=0.0, vmax=vmax)
+
+        # Grid spacing for arrow length and shaft width
+        dx_grid = abs(X[0, -1] - X[0, 0]) / (n_x - 1) if n_x > 1 else 1.0
+        dy_grid = abs(Y[-1, 0] - Y[0, 0]) / (n_y - 1) if n_y > 1 else 1.0
+        grid_step = min(dx_grid, dy_grid)
+
+        if shared_scale:
+            quiver_scale = vmax / (1.5 * grid_step)
+        else:
+            quiver_scale = None
+
+        fig_w = max(8.0, (n_x * px_per_arrow) / dpi)
+        fig_h = max(6.0, (n_y * px_per_arrow) / dpi)
+
+        # --- 1. Plot individual warp heads (first `max_heads`) ---
+        for head_idx in range(num_heads):
+            fig, ax = plt.subplots(figsize=(fig_w, fig_h))
+
+            q = ax.quiver(
+                X,
+                Y,
+                U_all[head_idx],
+                V_all[head_idx],
+                mag_all[head_idx],
+                cmap="viridis",
+                norm=norm,
+                angles="xy",
+                scale_units="xy",
+                scale=quiver_scale,
+                units="xy",
+                width=0.15 * grid_step,
+                pivot="mid",
+            )
+
+            ax.set_title(
+                f"Warp Fields of First Warp Head {head_idx:02d} "
+                f"(mean |Δ|={mag_all[head_idx].mean():.3f}, max={mag_all[head_idx].max():.3f})"
+            )
+            ax.set_xlabel("x (normalized)")
+            ax.set_ylabel("y (normalized)")
+            ax.set_xlim(-1.05, 1.05)
+            ax.set_ylim(-1.05, 1.05)
+            ax.set_aspect("equal")
+
+            if invert_y:
+                ax.invert_yaxis()
+
+            fig.colorbar(q, ax=ax, label="|Δx| (grid units)", fraction=0.046, pad=0.04)
+            fig.tight_layout()
+            fig.savefig(heads_path / f"head_{head_idx:02d}.png", dpi=dpi)
+            plt.close(fig)
+
+        # --- 2. Overlay first warp head on dataset variables ---
+        if dataset is not None:
+            if data_vars is None:
+                data_vars = self.pred_vars
+
+            overlay_path = base_path / "warp_overlays"
+            overlay_path.mkdir(parents=True, exist_ok=True)
+
+            f0 = f[2]  # First warp head: (H_f, W_f, 2)
+            H_ds = dataset.sizes["eta_rho"]
+            W_ds = dataset.sizes["xi_rho"]
+
+            if self.pad is not None:
+                x_pad, y_pad = self.pad
+                if f0.shape[:2] == (H_ds, W_ds):
+                    f0 = f0[x_pad:-x_pad, y_pad:-y_pad]
+                H_ds -= 2 * x_pad
+                W_ds -= 2 * y_pad
+
+            H_f, W_f = f0.shape[:2]
+
+            n_y_ov = min(H_f, H_ds) if max_arrows is None else min(H_f, H_ds, max_arrows)
+            n_x_ov = min(W_f, W_ds) if max_arrows is None else min(W_f, W_ds, max_arrows)
+
+            fy = np.round(np.linspace(0, H_f - 1, n_y_ov)).astype(int)
+            fx = np.round(np.linspace(0, W_f - 1, n_x_ov)).astype(int)
+            my = np.round(np.linspace(0, H_ds - 1, n_y_ov)).astype(int)
+            mx = np.round(np.linspace(0, W_ds - 1, n_x_ov)).astype(int)
+
+            U0 = f0[fy][:, fx, 0]
+            V0 = f0[fy][:, fx, 1]
+
+            ov_w = max(8.0, (n_x_ov * px_per_arrow) / dpi)
+            ov_h = max(6.0, (n_y_ov * px_per_arrow) / dpi)
+
+            for v in data_vars:
+                fig, ax = plt.subplots(figsize=(ov_w, ov_h))
+                da = dataset[v].where(dataset["mask_rho"] == 1)
+
+                if self.pad is not None:
+                    x_pad, y_pad = self.pad
+                    da = da.isel(eta_rho=slice(x_pad, -x_pad), xi_rho=slice(y_pad, -y_pad))
+
+                da.cf.plot(
+                    ax=ax,
+                    x="xi_rho",
+                    y="eta_rho",
+                    center=False,
+                    cmap="cmo.thermal",
+                    robust=True,
+                )
+
+                xi = da["xi_rho"].values
+                eta = da["eta_rho"].values
+                xi_sub = xi[mx]
+                eta_sub = eta[my]
+                XI_sub, ETA_sub = np.meshgrid(xi_sub, eta_sub)
+
+                dx_ds = abs(xi_sub[-1] - xi_sub[0]) / (n_x_ov - 1) if n_x_ov > 1 else 1.0
+                dy_ds = abs(eta_sub[-1] - eta_sub[0]) / (n_y_ov - 1) if n_y_ov > 1 else 1.0
+                ds_step = min(dx_ds, dy_ds)
+
+                # Convert [-1, 1] displacements into (xi_rho, eta_rho) grid units
+                U0_grid = U0 * ((xi[-1] - xi[0]) / 2.0)
+                V0_grid = V0 * ((eta[-1] - eta[0]) / 2.0)
+
+                ax.quiver(
+                    XI_sub,
+                    ETA_sub,
+                    U0_grid,
+                    V0_grid,
+                    color="black",
+                    angles="xy",
+                    scale_units="xy",
+                    units="xy",
+                    width=0.15 * ds_step,
+                    pivot="mid",
+                )
+
+                if invert_y:
+                    ax.invert_yaxis()
+
+                ax.set_title(f"{v} + Warp Head 00")
+                fig.savefig(overlay_path / f"{v}_warp_overlay.png", dpi=dpi, bbox_inches="tight")
+                plt.close(fig)

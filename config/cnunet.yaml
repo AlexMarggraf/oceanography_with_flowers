@@ -1,6 +1,7 @@
-project_name: "gaot_test" # the weights and biases project name
+project_name: "rollout" # the weights and biases project name
 model_name: "cnunet"
-epochs: 1
+run_id: "ug8gwmpu" # only needed for testing
+epochs: 20
 batch_size: 4
 pad_x: 5 # padding in x dimension
 pad_y: 2 # padding in y dimension
