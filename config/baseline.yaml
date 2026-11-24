@@ -1,6 +1,9 @@
 path: "/scicore/home/dokman0000/GROUP/pactcs30/" # path to data files
-data_vars: ["u", "v", "w", "temp", "salt", "zeta", "NO3", "DIC", "PCO2OC", "TOT_CHL", "dx", "dy", "angle", "mask_rho"] # all variables that need to be extracted from the dataset
-split: [2000, 2019, 2020] # yearly split of the training and validation data
+meta_vars: ["mask_rho", "angle", "dx", "dy", "dA"] # metadata variables
+pred_vars: ["u", "v", "w", "temp", "salt", "zeta", "NO3", "DIC", "PCO2OC", "TOT_CHL"] # the variables that are supposed to be predicted
+split: [2018, 2020] # yearly split of the training and validation data
+delta: 6
+rollout: 5
 
 loss_fn:
   _target_: torch.nn.MSELoss
