@@ -28,8 +28,6 @@ class Pactcs30FNO(nn.Module):
         modes: int,
         layers: int,
         norm: str | None = "instance_norm",
-        positional_embedding: str | None = None,
-        domain_padding: float | None = None,
     ):
         super().__init__()
         self.fno = FNO(
@@ -41,8 +39,7 @@ class Pactcs30FNO(nn.Module):
             lifting_channel_ratio=2,
             projection_channel_ratio=2,
             norm=norm,
-            positional_embedding=positional_embedding,
-            domain_padding=domain_padding,
+            positional_embedding=None
         )
 
     def forward(self, x):

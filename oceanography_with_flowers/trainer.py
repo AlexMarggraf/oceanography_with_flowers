@@ -236,7 +236,7 @@ class Pactcs30Trainer():
 
         Args:
             project_name (str): Name of the weights and biases project
-            config (dict()}: Config used for weights and biases
+            config (dict()): Config used for weights and biases
             weight_path (str): Path to folder where weights are stored
             wandb_path (str): Path to folder where weights and biases data is stored
         """
@@ -260,9 +260,10 @@ class Pactcs30Trainer():
             step_val, rollout_val, total_val = self.validate_model(best_loss, img_path=f"{wandb_path}/img/{self.model_name}/{run.id}")
 
             if epoch == 0:
-                max_mem_gb = torch.cuda.max_memory_allocated() / (1024 ** 3)
-                logging.info(f"max GPU memory allocated: {max_mem_gb:.2f} GB")
-            
+                if torch.cuda.is_available():
+                    max_mem_gb = torch.cuda.max_memory_allocated() / (1024 ** 3)
+                    logging.info(f"max GPU memory allocated: {max_mem_gb:.2f} GB")
+                
             wandb.log({
                 "step_loss": step_loss,
                 "rollout_loss": rollout_loss,

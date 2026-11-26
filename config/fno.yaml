@@ -1,6 +1,6 @@
 project_name: "rollout" # the weights and biases project name
 model_name: "fno"
-run_id: "fkpoatj1" # only needed for testing
+run_id: "helao57r" # only needed for testing
 epochs: 20
 batch_size: 4
 

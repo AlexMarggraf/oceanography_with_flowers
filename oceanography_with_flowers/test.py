@@ -112,21 +112,33 @@ class Tester:
             self.real_grid = dl.dataset.get_real_grid().to(device, non_blocking=True)
 
         if model_name == "flower":
-            warp_layer = model.encoder_blocks[1].shift_layer.self_warp
+            quiver_layer = model.encoder_blocks[1].shift_layer.self_warp
+            stat_layer = model.encoder_blocks[0].shift_layer.self_warp
             self.captured_warps = {}
 
-            def flow_hook(module, inputs, output):
+            def quiver_hook(module, inputs, output):
                 flow = rearrange(
                     output.detach().cpu(),
                     "B (heads dir) H W -> B heads H W dir",
-                    heads=warp_layer.num_heads,
-                    dir=warp_layer.n_spatial_dims,
+                    heads=quiver_layer.num_heads,
+                    dir=quiver_layer.n_spatial_dims,
                 )
 
-                self.captured_warps["flow"] = flow
-                self.captured_warps["base_grid"] = warp_layer.base_grid.detach().cpu()
+                self.captured_warps["quiver_flow"] = flow
+                self.captured_warps["base_grid"] = quiver_layer.base_grid.detach().cpu()
 
-            self.handle = warp_layer.flow_head.register_forward_hook(flow_hook)
+            def stat_hook(module, inputs, output):
+                flow = rearrange(
+                    output.detach().cpu(),
+                    "B (heads dir) H W -> B heads H W dir",
+                    heads=stat_layer.num_heads,
+                    dir=stat_layer.n_spatial_dims,
+                )
+
+                self.captured_warps["stat_flow"] = flow
+
+            self.quiver_handle = quiver_layer.flow_head.register_forward_hook(quiver_hook)
+            self.stat_handle = stat_layer.flow_head.register_forward_hook(stat_hook)
 
     def test_model(self):
         samples = len(self.dl)
@@ -179,7 +191,8 @@ class Tester:
                     label_valid = label[:, 0][:, :, self.mask]
                     
                 if self.first_pass and self.model_name == "flower":
-                    self.handle.remove()
+                    self.quiver_handle.remove()
+                    self.stat_handle.remove()
                     self.first_pass = False
 
                 for loss_fn in self.loss_fns:
@@ -229,7 +242,7 @@ class Tester:
             rollout = [self.dl.dataset.tensor_to_dataset(t) for t in rollout_pred]
             rollout_label = [self.dl.dataset.tensor_to_dataset(t) for t in rollout_label]
 
-            for (date, label, pred) in zip(self.sample_days, step_label, step):
+            """ for (date, label, pred) in zip(self.sample_days, step_label, step):
                 scales = self.dl.dataset.plot_dataset(
                     label,
                     f"{self.img_path}/day_{date}/step_label",
@@ -286,11 +299,21 @@ class Tester:
 
         if self.model_name == "flower":
             self.dl.dataset.plot_warp_fields(
-                self.captured_warps["flow"],
+                self.captured_warps["quiver_flow"],
                 self.captured_warps["base_grid"],
                 self.img_path,
                 dataset=step_label[0]
-            )
+            ) """
+
+        if self.model_name == "flower":
+            vel_parcorr, area_parcorr, grid_corr, flipped_corr = self.dl.dataset.curlin_fit(self.captured_warps["stat_flow"])
+            vel_str = f"Partial correlation of arrow and grid cell magnitude for fixed velocity:\nMean: {vel_parcorr[0]}\nVariance: {vel_parcorr[1]}\n"
+            area_str = f"Partial correlation of arrow and velocity magnitude for fixed grid cell size:\nMean: {area_parcorr[0]}\nVariance: {area_parcorr[1]}\n"
+            grid_str = f"Circular correlation of grid and arrow angle:\nMean: {grid_corr[0]}\nVariance: {grid_corr[1]}\n"
+            flipped_str = f"Circular correlation of flipped grid and arrow angle:\nMean: {flipped_corr[0]}\nVariance: {flipped_corr[1]}\n"            
+
+            with open(f"{self.img_path}/stat.txt", "w", encoding="utf-8") as f:
+                f.write(f"{vel_str}\n{area_str}\n{grid_str}\n{flipped_str}")
 
         return step_loss, rollout_loss, total_loss
 
@@ -365,7 +388,7 @@ def main(model_path, data_path):
             model = instantiate(model_cfg.model).to(device)
             pad = (pad_x, pad_y)
         case "gaot":
-            # adhereing to build pipeline of original GAOT code
+            # adhering to build pipeline of original GAOT code
             default = OmegaConf.structured(ModelConfig)
             merged = OmegaConf.merge(default, model_cfg.model)
             config = OmegaConf.to_object(merged)
@@ -374,38 +397,12 @@ def main(model_path, data_path):
             gaot = True
             latent_dim = (model_cfg.model.latent_tokens_size[0], model_cfg.model.latent_tokens_size[1])
         case _:
-            #model = instantiate(model_cfg.model).to(device)
+            model = instantiate(model_cfg.model).to(device)
 
-            print("neuralop version:", neuralop.__version__, flush=True)
-            print("torch version:", torch.__version__, flush=True)
-
-            # 1. Save -> load round-trip on a fresh model
-            m1 = instantiate(model_cfg.model).to(device).eval()
-            torch.save(m1.state_dict(), "/tmp/fno_test.pt")
-
-            m2 = instantiate(model_cfg.model).to(device).eval()
-            sd = torch.load("/tmp/fno_test.pt", map_location=device, weights_only=True)
-            print("load_state_dict:", m2.load_state_dict(sd), flush=True)
-
-            # 2. Check for parameters missing from state_dict or mismatched after load
-            sd_keys = set(m1.state_dict().keys())
-            param_keys = set(dict(m1.named_parameters()).keys())
-            print("Params missing from state_dict:", param_keys - sd_keys, flush=True)
-
-            for (n1, p1), (n2, p2) in zip(m1.named_parameters(), m2.named_parameters()):
-                diff = (p1 - p2).abs().max().item()
-                if diff > 0:
-                    print(f"MISMATCH in {n1} ({p1.dtype}): max diff = {diff}", flush=True)
-
-            # 3. Check forward pass output
-            x = torch.randn(2, model_cfg.model.start_channels, 64, 64, device=device)
-            with torch.no_grad():
-                print("Forward pass max diff:", (m1(x) - m2(x)).abs().max().item(), flush=True)
-
-            return
-
-    state_dict = torch.load(weight_path, map_location=device, weights_only=True)
-    model.load_state_dict(state_dict)
+    with torch.serialization.safe_globals([torch._C._nn.gelu, neuralop.layers.spectral_convolution.SpectralConv]):
+        state_dict = torch.load(weight_path, map_location=device, weights_only=True)
+        state_dict.pop("_metadata", None)
+        model.load_state_dict(state_dict)
     
     total_params = sum(p.numel() for p in model.parameters())
     # Uncomment if you want to see the model architecture, output can be very long

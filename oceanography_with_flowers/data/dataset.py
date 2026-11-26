@@ -44,6 +44,7 @@ class Pactcs30Dataset(Dataset):
         depth=1,
         latent_dim=(64, 64)
     ):
+        self.model_name = model_name
         self.pred_vars = pred_vars
         self.delta = delta
         self.rollout = rollout
@@ -71,18 +72,24 @@ class Pactcs30Dataset(Dataset):
         self.lat_rho = dataset["lat_rho"]
         self.lon_rho = dataset["lon_rho"]
 
+        # stored for curvilinear fit
+        self.area = dataset["dA"]
+        self.angle = dataset["angle"]
+        self.u = dataset["u"]
+        self.v = dataset["v"]
+
         self.len = dataset.sizes["time"]
 
         # store metadata and real / latent grid for gaot
-        # flower, cnunet, and scot seem to prefere positional encodings,
-        # fno seems to performe worse. Gaot should not get positional 
+        # flower, cnunet, and scot seem to prefer positional encodings,
+        # fno seems to perform worse. Gaot should not get positional 
         # encodings since it creates its own ones.
         match model_name:
             case "flower" | "cnunet" | "scot":
                 coast_mask = torch.from_numpy(dataset["mask_rho"].values)
                 self.bool_coast_mask = coast_mask.bool()
 
-                # time and data are stored seperately to prevent slicing
+                # time and data are stored separately to prevent slicing
                 self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
                 self.time = torch.empty((self.len, 2, *coast_mask.shape))
 
@@ -113,7 +120,7 @@ class Pactcs30Dataset(Dataset):
                 coast_mask = torch.from_numpy(dataset["mask_rho"].values)
                 self.bool_coast_mask = coast_mask.bool()
 
-                # time and data are stored seperately to prevent slicing
+                # time and data are stored separately to prevent slicing
                 self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
                 self.time = torch.empty((self.len, 2, *coast_mask.shape))
 
@@ -143,7 +150,7 @@ class Pactcs30Dataset(Dataset):
                 coast_mask = torch.from_numpy(dataset["mask_rho"].values).flatten()
                 self.bool_coast_mask = coast_mask.bool()
 
-                # time and data are stored seperately to prevent slicing
+                # time and data are stored separately to prevent slicing
                 self.data = torch.empty((self.len, *coast_mask.shape, len(pred_vars),))
                 self.time = torch.empty((self.len, *coast_mask.shape, 2))
 
@@ -249,7 +256,7 @@ class Pactcs30Dataset(Dataset):
         label = torch.stack([self.data[idx + self.delta], self.data[goal_idx]])
         time_steps = torch.arange(idx, goal_idx, self.delta)
 
-        # nessecary time encodings needed during rollout prediction
+        # necessary time encodings needed during rollout prediction
         time = torch.stack([self.time[i] for i in time_steps])
 
         if self.grid:
@@ -325,7 +332,7 @@ class Pactcs30Dataset(Dataset):
         Args:
             dataset (xarray.Dataset): Dataset that's supposed to be cleaned
             data_vars ([str]): All variables to include from dataset
-            pad ((int, int)) | None: The amount of rows / collumns to pad the data to
+            pad ((int, int)) | None: The amount of rows / columns to pad the data to
             keep_raw ([str]): All variables that should not be normalized
 
         Returns:
@@ -356,7 +363,7 @@ class Pactcs30Dataset(Dataset):
         u_rho = u_rho.assign_coords(xi_rho=dataset["xi_rho"])
         logging.info(f"interpolated u shape: {u_rho.shape}")
     
-        # linear interploation to go from v to rho grid
+        # linear interpolation to go from v to rho grid
         v_first = dataset["v"].isel(eta_v=slice(0, -1))
         v_last = dataset["v"].isel(eta_v=slice(1, None))
         v_first["eta_v"] = v_first["eta_v"] + 1
@@ -836,6 +843,106 @@ class Pactcs30Dataset(Dataset):
                 if invert_y:
                     ax.invert_yaxis()
 
-                ax.set_title(f"{v} + Warp Head 00")
+                ax.set_title(f"{v} + Warp Head 02")
                 fig.savefig(overlay_path / f"{v}_warp_overlay.png", dpi=dpi, bbox_inches="tight")
                 plt.close(fig)
+    
+    def curlin_fit(
+            self,
+            warp_heads,
+            batch_idx=0
+            ):
+        """
+        Measure how well the Flowers model can deal with the curvilinear grid.
+        Calculates the correlation of cell size to displacement field magnitude
+        when fixing u/v magnitude and correlation between angle of the curvilinear
+        grid and the angle of the displacement field.
+
+        Args:
+            warp_heads (torch.Tensor()): Displacement fields of shape `(B, num_heads, H, W, 2)`.
+            img_path (str | Path): Base directory where PNGs will be written.
+            batch_idx (int): Which batch of warp heads to use
+
+        Returns:
+            ((int, int), (int, int)): mean and variance of correlations.
+        """
+
+        if self.model_name != "flower":
+            raise ValueError(f"Model is {self.model_name} but function can only be run for flower!")
+
+        area = self.area.to_numpy()
+        angle = self.angle.to_numpy()
+        u = self.u.isel(time=batch_idx).to_numpy()
+        v = self.v.isel(time=batch_idx).to_numpy()
+        mask = self.get_mask().detach().cpu().numpy()
+        warp_heads = warp_heads.detach().cpu().numpy()
+
+        u = (u * self.std["u"]) + self.mean["u"]
+        v = (v * self.std["v"]) + self.mean["v"]
+
+        flipped = angle[:, ::-1]
+        mask_flipped = mask[:, ::-1]
+        area = (area * self.std["dA"]) + self.mean["dA"]
+        area = 1 / np.sqrt(area)
+
+        warp_heads = warp_heads[batch_idx]
+
+        if self.pad is not None:
+            warp_w, warp_h = warp_heads.shape[1:3]
+            ds_w, ds_h = mask.shape
+            if warp_w != ds_w or warp_h != ds_h:
+                raise ValueError(f"Dataset has shape {ds_w}, {ds_h} but warp fields have shape {warp_w}, {warp_h}, dimensions must match!")
+            
+            x_pad, y_pad = self.pad
+            # shape [heads, W, H]
+            warp_heads = warp_heads[:, x_pad:-x_pad, y_pad:-y_pad]
+
+            # shape [W, H]
+            area = area[x_pad:-x_pad, y_pad:-y_pad]
+            angle = angle[x_pad:-x_pad, y_pad:-y_pad]
+            u = u[x_pad:-x_pad, y_pad:-y_pad]
+            v = v[x_pad:-x_pad, y_pad:-y_pad]
+            mask = mask[x_pad:-x_pad, y_pad:-y_pad]
+
+        # correlation of displacement field and cell size for fixed u/v
+
+        vel = np.sqrt(u ** 2 + v ** 2)
+
+        vel_parcorr = []
+        area_parcorr = []
+        grid_corr = []
+        flipped_corr = []
+        
+        for f in warp_heads:
+            f_mag = np.sqrt(np.square(f[..., 0]) + np.square(f[..., 1]))
+            f_rad = np.arctan2(f[..., 1], f[..., 0])
+            vel_rad = np.arctan2(v, u)
+
+            corr = np.corrcoef([area[mask], f_mag[mask], vel[mask]])
+
+            r_area_mag = corr[0, 1]
+
+            r_area_vel = corr[0, 2]
+            r_mag_vel = corr[1, 2]
+
+            vel_parcorr.append((r_area_mag - r_area_vel * r_mag_vel) / np.sqrt((1 - r_area_vel ** 2) * (1 - r_mag_vel ** 2)))
+            area_parcorr.append((r_mag_vel - r_area_vel * r_area_mag) / np.sqrt((1 - r_area_vel ** 2) * (1 - r_area_mag ** 2)))
+
+            # Jammalamadaka-Sarma circular correlation
+            grid_mean = np.arctan2(np.sin(angle[mask]).sum(), np.cos(angle[mask]).sum())
+            flipped_mean = np.arctan2(np.sin(flipped[mask_flipped]).sum(), np.cos(flipped[mask_flipped]).sum())
+            arrow_mean = np.arctan2(np.sin(f_rad[mask]).sum(), np.cos(f_rad[mask]).sum())
+
+            sin_grid = np.sin(angle[mask] - grid_mean)
+            sin_flipped = np.sin(flipped[mask_flipped] - flipped_mean)
+            sin_arrow = np.sin(f_rad[mask] - arrow_mean)
+
+            grid_corr.append(np.sum(sin_grid * sin_arrow) / np.sqrt(np.sum(sin_grid ** 2) * np.sum(sin_arrow ** 2)))
+            flipped_corr.append(np.sum(sin_flipped * sin_arrow) / np.sqrt(np.sum(sin_flipped ** 2) * np.sum(sin_arrow ** 2)))
+        
+        vel_res = (np.mean(vel_parcorr), np.var(vel_parcorr))
+        area_res = (np.mean(area_parcorr), np.var(area_parcorr))
+        grid_res = (np.mean(grid_corr), np.var(grid_corr))
+        flipped_res = (np.mean(flipped_corr), np.var(flipped_corr))
+
+        return vel_res, area_res, grid_res, flipped_res

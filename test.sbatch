@@ -1,12 +1,12 @@
 #!/bin/bash
 
-#SBATCH --job-name=fno_test           #This is the name of your job
+#SBATCH --job-name=flower_test           #This is the name of your job
 #SBATCH --cpus-per-task=4                 #This is the number of cores reserved
 #SBATCH --mem-per-cpu=16G              #This is the memory reserved per core.
 
 #SBATCH --time=00:30:00        #This is the time that your task will run
-#SBATCH --qos=rtx4090-30min   #You will run in this queue
-#SBATCH --partition=rtx4090
+#SBATCH --qos=l40s-30min   #You will run in this queue
+#SBATCH --partition=l40s
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:1
 
@@ -35,4 +35,4 @@ export TORCHINDUCTOR_COMPILE_THREADS=1
 
 #add your command lines below
 #############################
-uv run oceanography_with_flowers/test.py --model-path config/fno.yaml --data-path config/test.yaml
+uv run oceanography_with_flowers/test.py --model-path config/flower.yaml --data-path config/test.yaml

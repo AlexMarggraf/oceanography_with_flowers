@@ -1,0 +1,5 @@
+Average loss of persistence baseline using nrmse for years 2018 and 2019: 0.023533
+Average loss of persistence baseline using vrmse for years 2018 and 2019: 0.479011
+
+Average loss of climatology baseline using nrmse for years 2018 and 2019: 0.028835
+Average loss of climatology baseline using nrmse for years 2018 and 2019: 0.524938

@@ -95,7 +95,7 @@ def main(model_path, data_path):
 
     total_params = sum(p.numel() for p in model.parameters())
     # Uncomment if you want to see the model architecture, output can be very long
-    # logging.info(f"model architecure:\n{model}")
+    # logging.info(f"model architecture:\n{model}")
     logging.info(f"total parameters: {total_params:,}")
 
     loss_fn = instantiate(model_cfg.loss_fn)
@@ -107,7 +107,7 @@ def main(model_path, data_path):
 
     dls = []
     for i, ts in enumerate(timespans):
-        logging.info(f"timespan for {i+1}. training dataloader: {ts}")
+        logging.info(f"timespan for {i+1}. dataloader: {ts}")
 
         ds_rollout = rollout if i > 0 else 2
 
