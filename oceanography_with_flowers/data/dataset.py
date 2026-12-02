@@ -84,113 +84,82 @@ class Pactcs30Dataset(Dataset):
         # flower, cnunet, and scot seem to prefer positional encodings,
         # fno seems to perform worse. Gaot should not get positional 
         # encodings since it creates its own ones.
-        match model_name:
-            case "flower" | "cnunet" | "scot":
-                coast_mask = torch.from_numpy(dataset["mask_rho"].values)
-                self.bool_coast_mask = coast_mask.bool()
+        if model_name == "gaot":
+            coast_mask = torch.from_numpy(dataset["mask_rho"].values).flatten()
+            self.bool_coast_mask = coast_mask.bool()
 
-                # time and data are stored separately to prevent slicing
-                self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
-                self.time = torch.empty((self.len, 2, *coast_mask.shape))
+            # time and data are stored separately to prevent slicing
+            self.data = torch.empty((self.len, *coast_mask.shape, len(pred_vars),))
+            self.time = torch.empty((self.len, *coast_mask.shape, 2))
 
-                h_xi = torch.from_numpy(dataset["dx"].values)
-                h_eta = torch.from_numpy(dataset["dy"].values)
+            h_xi = torch.from_numpy(dataset["dx"].values).flatten()
+            h_eta = torch.from_numpy(dataset["dy"].values).flatten()
 
-                lat = torch.from_numpy(self.lat_rho.values)
-                lon = torch.from_numpy(self.lon_rho.values)
-                angle = torch.from_numpy(dataset["angle"].values)
-                area = torch.from_numpy(dataset["dA"].values)
+            angle = torch.from_numpy(dataset["angle"].values).flatten()
+            area = torch.from_numpy(dataset["dA"].values).flatten()
 
-                # coast_mask, scaling, and rotation of grid
-                metadata = torch.stack(
-                    [
-                        h_xi * torch.cos(angle),
-                        h_xi * torch.sin(angle),
-                        -h_eta * torch.sin(angle),
-                        h_eta * torch.cos(angle),
-                        coast_mask,
-                        area,
-                        lat,
-                        lon,
-                    ]
-                )
+            # no positional encodings since gaot calculates its own ones
+            metadata = torch.stack(
+                [
+                    coast_mask,
+                    angle,
+                    h_xi,
+                    h_eta,
+                    area,
+                ], dim=-1
+            )
+            
+            self.metadata = metadata.expand(rollout, *metadata.shape)
 
-                self.metadata = metadata.expand(rollout, *metadata.shape)
-            case "fno":
-                coast_mask = torch.from_numpy(dataset["mask_rho"].values)
-                self.bool_coast_mask = coast_mask.bool()
+            # latent gridpoints
+            x_latent_steps = torch.linspace(-1, 1, latent_dim[0])
+            y_latent_steps = torch.linspace(-1, 1, latent_dim[1])
 
-                # time and data are stored separately to prevent slicing
-                self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
-                self.time = torch.empty((self.len, 2, *coast_mask.shape))
+            x_latent_grid, y_latent_grid = torch.meshgrid(x_latent_steps, y_latent_steps, indexing="ij")
+            x_latent_grid = x_latent_grid.flatten()
+            y_latent_grid = y_latent_grid.flatten()
 
-                h_xi = torch.from_numpy(dataset["dx"].values)
-                h_eta = torch.from_numpy(dataset["dy"].values)
+            self.latent_grid = torch.stack([x_latent_grid, y_latent_grid], dim=-1)
 
-                lat = torch.from_numpy(self.lat_rho.values)
-                lon = torch.from_numpy(self.lon_rho.values)
-                angle = torch.from_numpy(dataset["angle"].values)
-                area = torch.from_numpy(dataset["dA"].values)
+            # real x and y grids
+            x_real_grid = torch.from_numpy(dataset["lon_rho"].values).flatten()
+            y_real_grid = torch.from_numpy(dataset["lat_rho"].values).flatten()
 
-                # coast_mask, scaling, and rotation of grid
-                metadata = torch.stack(
-                    [
-                        coast_mask,
-                        angle,
-                        h_xi,
-                        h_eta,
-                        area,
-                        lat,
-                        lon
-                    ]
-                )
+            self.real_grid = torch.stack([x_real_grid, y_real_grid], dim=-1)
 
-                self.metadata = metadata.expand(rollout, *metadata.shape)
-            case "gaot":
-                coast_mask = torch.from_numpy(dataset["mask_rho"].values).flatten()
-                self.bool_coast_mask = coast_mask.bool()
+            logging.info(f"latent grid shape: {self.latent_grid.shape}")
+            logging.info(f"real grid shape: {self.real_grid.shape}")
+        else:
+            coast_mask = torch.from_numpy(dataset["mask_rho"].values)
+            self.bool_coast_mask = coast_mask.bool()
 
-                # time and data are stored separately to prevent slicing
-                self.data = torch.empty((self.len, *coast_mask.shape, len(pred_vars),))
-                self.time = torch.empty((self.len, *coast_mask.shape, 2))
+            # time and data are stored separately to prevent slicing
+            self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
+            self.time = torch.empty((self.len, 2, *coast_mask.shape))
 
-                h_xi = torch.from_numpy(dataset["dx"].values).flatten()
-                h_eta = torch.from_numpy(dataset["dy"].values).flatten()
+            h_xi = torch.from_numpy(dataset["dx"].values)
+            h_eta = torch.from_numpy(dataset["dy"].values)
 
-                angle = torch.from_numpy(dataset["angle"].values).flatten()
-                area = torch.from_numpy(dataset["dA"].values).flatten()
+            lat = torch.from_numpy(self.lat_rho.values)
+            lon = torch.from_numpy(self.lon_rho.values)
+            angle = torch.from_numpy(dataset["angle"].values)
+            area = torch.from_numpy(dataset["dA"].values)
 
-                # no positional encodings since gaot calculates its own ones
-                metadata = torch.stack(
-                    [
-                        coast_mask,
-                        angle,
-                        h_xi,
-                        h_eta,
-                        area,
-                    ], dim=-1
-                )
-                
-                self.metadata = metadata.expand(rollout, *metadata.shape)
+            # coast_mask, scaling, and rotation of grid
+            metadata = torch.stack(
+                [
+                    h_xi * torch.cos(angle),
+                    h_xi * torch.sin(angle),
+                    -h_eta * torch.sin(angle),
+                    h_eta * torch.cos(angle),
+                    coast_mask,
+                    area,
+                    lat,
+                    lon,
+                ]
+            )
 
-                # latent gridpoints
-                x_latent_steps = torch.linspace(-1, 1, latent_dim[0])
-                y_latent_steps = torch.linspace(-1, 1, latent_dim[1])
-
-                x_latent_grid, y_latent_grid = torch.meshgrid(x_latent_steps, y_latent_steps, indexing="ij")
-                x_latent_grid = x_latent_grid.flatten()
-                y_latent_grid = y_latent_grid.flatten()
-
-                self.latent_grid = torch.stack([x_latent_grid, y_latent_grid], dim=-1)
-
-                # real x and y grids
-                x_real_grid = torch.from_numpy(dataset["lon_rho"].values).flatten()
-                y_real_grid = torch.from_numpy(dataset["lat_rho"].values).flatten()
-
-                self.real_grid = torch.stack([x_real_grid, y_real_grid], dim=-1)
-
-                logging.info(f"latent grid shape: {self.latent_grid.shape}")
-                logging.info(f"real grid shape: {self.real_grid.shape}")
+            self.metadata = metadata.expand(rollout, *metadata.shape)
 
         logging.info(f"bool coast mask shape: {self.bool_coast_mask.shape}")
         logging.info(f"metadata shape: {self.metadata.shape}")
@@ -907,16 +876,22 @@ class Pactcs30Dataset(Dataset):
         # correlation of displacement field and cell size for fixed u/v
 
         vel = np.sqrt(u ** 2 + v ** 2)
+        vel_rad = np.arctan2(v, u)
+
+        r_grid = np.hypot(np.sin(angle[mask]).mean(), np.cos(angle[mask]).mean())
+        r_vel = np.hypot(np.sin(vel_rad[mask]).mean(), np.cos(vel_rad[mask]).mean())
+        logging.info(f"Mean resultant length R - grid angle: {r_grid:.4f}, velocity angle: {r_vel:.4f}")
 
         vel_parcorr = []
         area_parcorr = []
         grid_corr = []
         flipped_corr = []
+        arrow_r = []
         
         for f in warp_heads:
             f_mag = np.sqrt(np.square(f[..., 0]) + np.square(f[..., 1]))
             f_rad = np.arctan2(f[..., 1], f[..., 0])
-            vel_rad = np.arctan2(v, u)
+            arrow_r.append(np.hypot(np.sin(f_rad[mask]).mean(), np.cos(f_rad[mask]).mean()))
 
             corr = np.corrcoef([area[mask], f_mag[mask], vel[mask]])
 
@@ -939,6 +914,19 @@ class Pactcs30Dataset(Dataset):
 
             grid_corr.append(np.sum(sin_grid * sin_arrow) / np.sqrt(np.sum(sin_grid ** 2) * np.sum(sin_arrow ** 2)))
             flipped_corr.append(np.sum(sin_flipped * sin_arrow) / np.sqrt(np.sum(sin_flipped ** 2) * np.sum(sin_arrow ** 2)))
+
+        logging.info(
+            f"Mean resultant length R - arrow angle (across heads): "
+            f"mean={np.mean(arrow_r):.4f}, min={np.min(arrow_r):.4f}, max={np.max(arrow_r):.4f}"
+        )
+
+        vel_parcorr.sort()
+        area_parcorr.sort()
+
+        logging.info(
+            f"Correlation of heads (fixed velocity): {vel_parcorr}"
+            f"Correlation of heads (fixed area): {area_parcorr}"
+        )
         
         vel_res = (np.mean(vel_parcorr), np.var(vel_parcorr))
         area_res = (np.mean(area_parcorr), np.var(area_parcorr))
