@@ -2,7 +2,7 @@
 
 #SBATCH --job-name=baseline                  #This is the name of your job
 #SBATCH --cpus-per-task=1                 #This is the number of cores reserved
-#SBATCH --mem-per-cpu=512G              #This is the memory reserved per core.
+#SBATCH --mem=512G              #This is the memory reserved per core.
 
 #SBATCH --time=06:00:00        #This is the time that your task will run
 #SBATCH --qos=l40s-6hours      #You will run in this queue

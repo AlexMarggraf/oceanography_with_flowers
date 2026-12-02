@@ -1,6 +1,5 @@
 import math
 import argparse
-import sys
 import logging
 import torch
 from torch import nn
@@ -24,14 +23,7 @@ from oceanography_with_flowers.model import (
 from oceanography_with_flowers.data.dataset import Pactcs30Dataset
 from oceanography_with_flowers.trainer import Pactcs30Trainer
 from oceanography_with_flowers.gaot_config import ModelConfig
-
-class RealTimeStreamHandler(logging.StreamHandler):
-    def __init__(self, stream=None):
-        super().__init__(stream=stream or sys.stdout)
-
-    def emit(self, record):
-        super().emit(record)
-        self.flush()
+from oceanography_with_flowers.utils import RealTimeStreamHandler
 
 def main(model_path, data_path):
     """

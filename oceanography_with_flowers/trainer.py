@@ -170,7 +170,7 @@ class Pactcs30Trainer():
             rollout_loss /= no_batches
             total_loss /= no_batches
 
-            # this is only for plotting the predictions for the best validation loss
+            """ # this is only for plotting the predictions for the best validation loss
             if total_loss < best_loss:
                 curr_state, label, metadata = next(iter(self.dls[1]))
                 curr_state = curr_state.to(self.device, non_blocking=True)
@@ -226,7 +226,7 @@ class Pactcs30Trainer():
                     rollout, 
                     f"{img_path}/rollout_pred", 
                     scales=rollout_scales
-                )
+                ) """
 
         return step_loss, rollout_loss, total_loss
 

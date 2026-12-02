@@ -1,0 +1,23 @@
+Maximal estimated batch size for model fno on h200: 16
+Adjusted maximal batch size for model fno on h200 (0.80 of 139.8 GiB): 14
+Maximal allocated memory for batch sizes [2, 4]: [16.308756351470947, 32.03231763839722]
+Calculated sample memory: 7.861780643463135
+Calculated static memory: 0.5851950645446777
+
+Maximal estimated batch size for model flower on h200: 29
+Adjusted maximal batch size for model flower on h200 (0.80 of 139.8 GiB): 25
+Maximal allocated memory for batch sizes [2, 4]: [8.954368591308594, 17.63416337966919]
+Calculated sample memory: 4.339897394180298
+Calculated static memory: 0.27457380294799805
+
+Maximal estimated batch size for model cnunet on h200: 28
+Adjusted maximal batch size for model cnunet on h200 (0.80 of 139.8 GiB): 25
+Maximal allocated memory for batch sizes [2, 4]: [9.144146919250488, 17.957622051239014]
+Calculated sample memory: 4.406737565994263
+Calculated static memory: 0.3306717872619629
+
+Maximal estimated batch size for model scot on h200: 57
+Adjusted maximal batch size for model scot on h200 (0.80 of 139.8 GiB): 50
+Maximal allocated memory for batch sizes [2, 4]: [4.7415385246276855, 9.116751194000244]
+Calculated sample memory: 2.1876063346862793
+Calculated static memory: 0.36632585525512695
