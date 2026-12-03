@@ -98,24 +98,32 @@ def main(model_path, data_path):
         timespans.append([year for year in range(split[i], split[i+1])])
 
     dls = []
+    stat_vars = None
+
     for i, ts in enumerate(timespans):
         logging.info(f"timespan for {i+1}. dataloader: {ts}")
 
-        ds_rollout = rollout if i > 0 else 2
+        ds_rollout = 2 if i == 0 else rollout
+
+        ds = Pactcs30Dataset(
+            path,
+            model_name,
+            pred_vars,
+            meta_vars,
+            pad,
+            stat_vars=stat_vars,
+            delta=delta,
+            rollout=ds_rollout,
+            timespan=ts,
+            latent_dim=latent_dim
+        )
+
+        if i == 0:
+            stat_vars = ds.get_stat()
 
         dls.append(
             DataLoader(
-                Pactcs30Dataset(
-                    path,
-                    model_name,
-                    pred_vars,
-                    meta_vars,
-                    pad,
-                    delta=delta,
-                    rollout=ds_rollout,
-                    timespan=ts,
-                    latent_dim=latent_dim
-                ), 
+                ds,
                 batch_size=batch_size, 
                 shuffle=(i==0) # shuffle only training dataloader but not validation dataloader
             )

@@ -1,4 +1,5 @@
 import math
+import csv
 import logging
 import torch
 import wandb
@@ -249,6 +250,18 @@ class Pactcs30Trainer():
         )
         weight_path = Path(f"{weight_path}/{self.model_name}/run_{run.id}")
         weight_path.mkdir(parents=True, exist_ok=True)
+
+        stat_vars = self.dls[0].dataset.get_stat()
+
+        with open(weight_path / "mean.csv", "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, stat_vars[0].keys())
+                writer.writeheader()
+                writer.writerow(stat_vars[0])
+            
+        with open(weight_path / "std.csv", "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, stat_vars[1].keys())
+            writer.writeheader()
+            writer.writerow(stat_vars[1])
 
         best_loss = float("inf")
         rollout_start = math.floor(self.epochs * 0.2)

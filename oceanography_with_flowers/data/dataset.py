@@ -11,6 +11,8 @@ from pathlib import Path
 from einops import repeat, rearrange
 import logging
 
+from oceanography_with_flowers.utils import load_pactcs30
+
 class Pactcs30Dataset(Dataset):
     """
     Dataset for the ROMS Pactcs30 20 year hindcast.
@@ -37,6 +39,7 @@ class Pactcs30Dataset(Dataset):
         pred_vars,
         meta_vars,
         pad,
+        stat_vars = None,
         delta=5,
         rollout=1,
         keep_raw=["mask_rho", "angle"],
@@ -54,11 +57,15 @@ class Pactcs30Dataset(Dataset):
         logging.info(f"delta: {delta}")
         logging.info(f"rollout: {rollout}")
 
-        self.mean = dict()
-        self.std = dict()
+        if stat_vars is None:
+            self.mean = dict()
+            self.std = dict()
+        else:
+            self.mean = stat_vars[0]
+            self.std = stat_vars[1]
 
         data_vars = pred_vars + meta_vars
-        dataset = self.load_pactcs30(path, timespan)
+        dataset = load_pactcs30(path, timespan)
         dataset = self.clean_pactcs30(dataset, data_vars, pad, keep_raw=keep_raw)
         logging.info(f"data variables: {list(dataset.data_vars)}")
         logging.info(f"data dimensions: {list(dataset.dims)}")
@@ -244,49 +251,9 @@ class Pactcs30Dataset(Dataset):
     def get_real_grid(self):
         return self.real_grid
 
-    def open_pactcs30(self, path, year=2010):
-        """
-        Open single pactcs30.zarr file.
-    
-        Args:
-            path (str): Path to the data file
-            year (int): Year of the simulation data
-        
-        Returns:
-            xarray.Dataset: Data as a dataset
-        """
-    
-        file_path = path + "pactcs30_" + str(year) + "_avg.zarr"
-        dataset = xr.open_zarr(file_path, decode_times=False)
-        # convert time to correct format
-        dataset['time'].attrs['units'] = "seconds since 1979-01-01 00:00:00"
-        dataset['time'].attrs['calendar'] = "gregorian"
-        dataset = xr.decode_cf(dataset)
-        # read data with roms package for easy plotting
-        dataset, _ = xroms.roms_dataset(dataset, include_3D_metrics=False)
-        return dataset.load()
-    
-    def load_pactcs30(self, path, timespan=[2010]):
-        """
-        Load multiple pactcs30.zarr files into one dataset.
-    
-        Args:
-            path (str): Path to the data files
-            timespan ([int]): List of all years the data should cover
-    
-        Returns:
-            xarray.Dataset: All data in one dataset
-        """
-    
-        all_data = [self.open_pactcs30(path, year) for year in timespan]
-        dataset = xr.concat(
-            all_data, 
-            dim='time', 
-            data_vars="minimal", 
-            coords="minimal"
-        )
-        return dataset
-    
+    def get_stat(self):
+        return self.mean, self.std
+
     def clean_pactcs30(
         self,
         dataset,
@@ -346,17 +313,18 @@ class Pactcs30Dataset(Dataset):
         var_norm = [v for v in data_vars if v not in keep_raw]
     
         # get mean and standard deviation for normalization
-        for v in var_norm:
-            match v:
-                case "u":
-                    self.mean[v] = np.nanmean(u_rho)
-                    self.std[v] = np.nanstd(u_rho)
-                case "v":
-                    self.mean[v] = np.nanmean(v_rho)
-                    self.std[v] = np.nanstd(v_rho)
-                case _:
-                    self.mean[v] = np.nanmean(dataset[v])
-                    self.std[v] = np.nanstd(dataset[v])
+        if len(self.mean) == 0:
+            for v in var_norm:
+                match v:
+                    case "u":
+                        self.mean[v] = np.nanmean(u_rho)
+                        self.std[v] = np.nanstd(u_rho)
+                    case "v":
+                        self.mean[v] = np.nanmean(v_rho)
+                        self.std[v] = np.nanstd(v_rho)
+                    case _:
+                        self.mean[v] = np.nanmean(dataset[v])
+                        self.std[v] = np.nanstd(dataset[v])
     
         new = xr.Dataset()
     

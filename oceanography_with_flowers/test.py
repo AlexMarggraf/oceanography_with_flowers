@@ -1,4 +1,5 @@
 import math
+import csv
 import numpy as np
 import matplotlib.pyplot as plt
 import argparse
@@ -318,7 +319,7 @@ def main(model_path, data_path):
     batch_size = model_cfg.batch_size
 
     img_path = f"{test_path}/{model_name}/{run_id}"
-    weight_path = f"{weight_path}/{model_name}/run_{run_id}/best_loss.pt"
+    weight_path = Path(f"{weight_path}/{model_name}/run_{run_id}")
     loss_fns = [instantiate(data_cfg.nrmse), instantiate(data_cfg.vrmse)]
 
     pad = None
@@ -349,7 +350,7 @@ def main(model_path, data_path):
             model = instantiate(model_cfg.model).to(device)
 
     with torch.serialization.safe_globals([torch._C._nn.gelu, neuralop.layers.spectral_convolution.SpectralConv]):
-        state_dict = torch.load(weight_path, map_location=device, weights_only=True)
+        state_dict = torch.load(weight_path / "best_loss.pt", map_location=device, weights_only=True)
         state_dict.pop("_metadata", None)
         model.load_state_dict(state_dict)
     
@@ -361,6 +362,14 @@ def main(model_path, data_path):
     timespan = [year for year in range(split[0], split[1])]
     logging.info(f"timespan for dataloader: {timespan}")
 
+    with open(weight_path / "mean.csv", "r", newline="", encoding="utf-8") as f:
+        mean = {k: float(v) for k, v in next(csv.DictReader(f)).items()}
+
+    with open(weight_path / "std.csv", "r", newline="", encoding="utf-8") as f:
+        std = {k: float(v) for k, v in next(csv.DictReader(f)).items()}
+    
+    stat_vars = (mean, std)
+
     dl = DataLoader(
         Pactcs30Dataset(
             path,
@@ -368,6 +377,7 @@ def main(model_path, data_path):
             pred_vars,
             meta_vars,
             pad,
+            stat_vars=stat_vars,
             delta=delta,
             rollout=rollout,
             timespan=timespan,

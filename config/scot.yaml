@@ -1,8 +1,8 @@
 project_name: "rollout" # the weights and biases project name
 model_name: "scot"
 run_id: "jhs43t0e" # only needed for testing
-epochs: 20
-batch_size: 4
+epochs: 1
+batch_size: 50
 pad_x: 13 # padding in x dimension
 pad_y: 2 # padding in y dimension
 

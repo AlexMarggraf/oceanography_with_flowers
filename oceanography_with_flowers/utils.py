@@ -2,6 +2,8 @@ import logging
 import sys
 import torch
 from torch import nn
+import xarray as xr
+import xroms
 
 
 class RealTimeStreamHandler(logging.StreamHandler):
@@ -61,3 +63,84 @@ class VRMSE(nn.Module):
         vrmse = torch.sqrt(mse / (var + self.eps))
 
         return torch.mean(vrmse)
+
+def open_pactcs30_zarr(path, year=2010):
+    """
+    Open single pactcs30.zarr file.
+
+    Args:
+        path (str): Path to the data file
+        year (int): Year of the simulation data
+
+    Returns:
+        xarray.Dataset: Data as a dataset
+    """
+    file_path = f"{path}/pactcs30_{year}_avg.zarr"
+    dataset = xr.open_zarr(file_path, decode_times=False)
+    # convert time to correct format
+    dataset['time'].attrs['units'] = "seconds since 1979-01-01 00:00:00"
+    dataset['time'].attrs['calendar'] = "gregorian"
+    dataset = xr.decode_cf(dataset)
+    # read data with roms package for easy plotting
+    dataset, _ = xroms.roms_dataset(dataset, include_3D_metrics=False)
+    return dataset.load()
+
+def open_pactcs30_nc(path, year=2010):
+    file_path = f"{path}/pactcs30_{year}.nc"
+
+    with xr.open_dataset(file_path, engine="h5netcdf") as dataset:
+        return dataset.load()
+
+def load_pactcs30(path, timespan=[2010], type="nc"):
+    """
+    Load multiple pactcs30.zarr files into one dataset.
+
+    Args:
+        path (str): Path to the data files
+        timespan ([int]): List of all years the data should cover
+        file (str): The filetype of the datafiles
+
+    Returns:
+        xarray.Dataset: All data in one dataset
+    """
+
+    match type:
+        case "nc":
+            open_ds = open_pactcs30_nc
+        case "zarr":
+            open_ds = open_pactcs30_zarr
+
+    all_data = [open_ds(path, year) for year in timespan]
+    dataset = xr.concat(
+        all_data,
+        dim='time',
+        data_vars="minimal",
+        coords="minimal"
+    )
+    return dataset
+
+
+def open_humpac15(path, year=2010):
+    """
+    Open single humpac15 file.
+
+    Args:
+        path (str): Path to the data file
+        year (int): Year of the simulation data
+
+    Returns:
+        xarray.Dataset: Data as a dataset
+    """
+
+    frc_path = f"{path}/humpac15_daily_{year}_frc.nc"
+    grd_path = f"{path}/humpac15_grd.nc"
+
+    ds_frc = xr.open_dataset(frc_path, decode_times=False)
+    ds_grd = xr.open_dataset(grd_path)
+
+    # Attach grid coordinates (lat_rho, lon_rho, mask_rho, pm, pn, etc.)
+    ds = xr.merge([ds_frc, ds_grd], compat="override")
+
+    # Now that grid metrics are included, xroms can process the dataset
+    ds, _ = xroms.roms_dataset(ds, include_3D_metrics=False)
+    return ds.load()
