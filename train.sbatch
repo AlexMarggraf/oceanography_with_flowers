@@ -1,8 +1,8 @@
 #!/bin/bash
 
-#SBATCH --job-name=flower_h200          #This is the name of your job
+#SBATCH --job-name=forcings_pf         #This is the name of your job
 #SBATCH --cpus-per-task=16                 #This is the number of cores reserved
-#SBATCH --mem=256G              #This is the memory reserved per core.
+#SBATCH --mem=512G              #This is the memory reserved per core.
 
 #SBATCH --time=24:00:00        #This is the time that your task will run
 #SBATCH --qos=dokmanic,h200-1day

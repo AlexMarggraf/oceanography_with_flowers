@@ -91,7 +91,7 @@ def open_pactcs30_nc(path, year=2010):
     with xr.open_dataset(file_path, engine="h5netcdf") as dataset:
         return dataset.load()
 
-def load_pactcs30(path, timespan=[2010], type="nc"):
+def load_pactcs30(path, timespan=[2010], filetype="nc"):
     """
     Load multiple pactcs30.zarr files into one dataset.
 
@@ -104,7 +104,7 @@ def load_pactcs30(path, timespan=[2010], type="nc"):
         xarray.Dataset: All data in one dataset
     """
 
-    match type:
+    match filetype:
         case "nc":
             open_ds = open_pactcs30_nc
         case "zarr":

@@ -42,12 +42,20 @@ class Tester:
         rollout,
         sample_days,
         img_path,
-        gaot=False
+        gaot=False,
+        min_lat=-40.0
     ):
         self.model = model
         self.model_name = model_name
         self.dl = dl
         self.mask = dl.dataset.get_mask().squeeze()
+        if min_lat is not None:
+            lat_min = float(dl.dataset.lat_min)
+            lat_max = float(dl.dataset.lat_max)
+            lat = ((torch.from_numpy(dl.dataset.lat_rho.values) + 1.0) / 2.0) * (lat_max - lat_min) + lat_min
+            if gaot:
+                lat = lat.flatten()
+            self.mask = self.mask & (lat >= min_lat)
         self.loss_fns = loss_fns
         self.device = device
         self.rollout = rollout
@@ -61,8 +69,7 @@ class Tester:
             self.real_grid = dl.dataset.get_real_grid().to(device, non_blocking=True)
 
         if model_name == "flower":
-            quiver_layer = model.encoder_blocks[1].shift_layer.self_warp
-            stat_layer = model.encoder_blocks[0].shift_layer.self_warp
+            quiver_layer = model.encoder_blocks[0].shift_layer.self_warp
             self.captured_warps = {}
 
             def quiver_hook(module, inputs, output):
@@ -76,18 +83,7 @@ class Tester:
                 self.captured_warps["quiver_flow"] = flow
                 self.captured_warps["base_grid"] = quiver_layer.base_grid.detach().cpu()
 
-            def stat_hook(module, inputs, output):
-                flow = rearrange(
-                    output.detach().cpu(),
-                    "B (heads dir) H W -> B heads H W dir",
-                    heads=stat_layer.num_heads,
-                    dir=stat_layer.n_spatial_dims,
-                )
-
-                self.captured_warps["stat_flow"] = flow
-
             self.quiver_handle = quiver_layer.flow_head.register_forward_hook(quiver_hook)
-            self.stat_handle = stat_layer.flow_head.register_forward_hook(stat_hook)
 
     def test_model(self):
         samples = len(self.dl)
@@ -141,9 +137,7 @@ class Tester:
                     
                 if self.first_pass and self.model_name == "flower":
                     self.quiver_handle.remove()
-                    self.stat_handle.remove()
                     self.first_pass = False
-                    break
 
                 for loss_fn in self.loss_fns:
                     loss = loss_fn(pred_valid, label_valid)
@@ -186,7 +180,7 @@ class Tester:
                     rollout_pred.append(curr_state[sample_dict[i]].clone().detach().cpu())
                     rollout_label.append(label[sample_dict[i], 1].clone().detach().cpu())
 
-            """ step = [self.dl.dataset.tensor_to_dataset(t) for t in one_step_pred]
+            step = [self.dl.dataset.tensor_to_dataset(t) for t in one_step_pred]
             step_label = [self.dl.dataset.tensor_to_dataset(t) for t in one_step_label]
 
             rollout = [self.dl.dataset.tensor_to_dataset(t) for t in rollout_pred]
@@ -253,17 +247,11 @@ class Tester:
                 self.captured_warps["base_grid"],
                 self.img_path,
                 dataset=step_label[0]
-            ) """
-
-        if self.model_name == "flower":
-            vel_parcorr, area_parcorr, grid_corr, flipped_corr = self.dl.dataset.curlin_fit(self.captured_warps["stat_flow"])
-            vel_str = f"Partial correlation of arrow and grid cell magnitude for fixed velocity:\nMean: {vel_parcorr[0]}\nVariance: {vel_parcorr[1]}\n"
-            area_str = f"Partial correlation of arrow and velocity magnitude for fixed grid cell size:\nMean: {area_parcorr[0]}\nVariance: {area_parcorr[1]}\n"
-            grid_str = f"Circular correlation of grid and arrow angle:\nMean: {grid_corr[0]}\nVariance: {grid_corr[1]}\n"
-            flipped_str = f"Circular correlation of flipped grid and arrow angle:\nMean: {flipped_corr[0]}\nVariance: {flipped_corr[1]}\n"            
-
-            with open(f"{self.img_path}/stat.txt", "w", encoding="utf-8") as f:
-                f.write(f"{vel_str}\n{area_str}\n{grid_str}\n{flipped_str}")
+            )
+            self.dl.dataset.curlin_fit(
+                self.captured_warps["quiver_flow"],
+                stat_path=f"{self.img_path}/stat.txt"
+            )
 
         return step_loss, rollout_loss, total_loss
 
@@ -304,6 +292,8 @@ def main(model_path, data_path):
     path = data_cfg.path
     weight_path = data_cfg.weight_path
     test_path = data_cfg.test_path
+    filetype = data_cfg.filetype
+    forcings = data_cfg.forcings
     meta_vars = data_cfg.meta_vars
     pred_vars = data_cfg.pred_vars
     split = data_cfg.split
@@ -312,6 +302,11 @@ def main(model_path, data_path):
     rollout = data_cfg.rollout
     width = data_cfg.width
     height = data_cfg.height
+
+    if forcings:
+        forcing_vars = data_cfg.forcing_vars
+    else:
+        forcing_vars = None
 
     project_name = model_cfg.project_name
     model_name = model_cfg.model_name
@@ -377,10 +372,12 @@ def main(model_path, data_path):
             pred_vars,
             meta_vars,
             pad,
+            forcing_vars=forcing_vars,
             stat_vars=stat_vars,
             delta=delta,
             rollout=rollout,
             timespan=timespan,
+            filetype=filetype,
             latent_dim=latent_dim
         ),
         batch_size=batch_size,

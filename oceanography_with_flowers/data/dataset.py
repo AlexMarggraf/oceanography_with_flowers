@@ -39,18 +39,22 @@ class Pactcs30Dataset(Dataset):
         pred_vars,
         meta_vars,
         pad,
+        forcing_vars = None,
         stat_vars = None,
         delta=5,
         rollout=1,
+        autoreg=False,
         keep_raw=["mask_rho", "angle"],
         timespan=[2010],
         depth=1,
+        filetype="nc",
         latent_dim=(64, 64)
     ):
         self.model_name = model_name
         self.pred_vars = pred_vars
         self.delta = delta
         self.rollout = rollout
+        self.autoreg = autoreg
         self.pad = pad
         self.grid = False if model_name == "gaot" else True
         self.latent_dim = latent_dim
@@ -64,9 +68,19 @@ class Pactcs30Dataset(Dataset):
             self.mean = stat_vars[0]
             self.std = stat_vars[1]
 
-        data_vars = pred_vars + meta_vars
-        dataset = load_pactcs30(path, timespan)
-        dataset = self.clean_pactcs30(dataset, data_vars, pad, keep_raw=keep_raw)
+        if forcing_vars is None:
+            data_vars = pred_vars + meta_vars
+            self.use_forcings = False
+        else:
+            data_vars = pred_vars + meta_vars + forcing_vars
+            self.use_forcings = True
+
+        dataset = load_pactcs30(path, timespan, filetype=filetype)
+
+        if filetype == "zarr":
+            dataset = self.clean_pactcs30(dataset)
+
+        dataset = self.normalize_pactcs30(dataset, data_vars, pad, keep_raw=keep_raw)
         logging.info(f"data variables: {list(dataset.data_vars)}")
         logging.info(f"data dimensions: {list(dataset.dims)}")
         logging.info(f"dataset shape: {dataset.dims}")
@@ -98,6 +112,9 @@ class Pactcs30Dataset(Dataset):
             # time and data are stored separately to prevent slicing
             self.data = torch.empty((self.len, *coast_mask.shape, len(pred_vars),))
             self.time = torch.empty((self.len, *coast_mask.shape, 2))
+
+            if self.use_forcings:
+                self.forcings = torch.empty((self.len, *coast_mask.shape, len(forcing_vars),))
 
             h_xi = torch.from_numpy(dataset["dx"].values).flatten()
             h_eta = torch.from_numpy(dataset["dy"].values).flatten()
@@ -143,6 +160,9 @@ class Pactcs30Dataset(Dataset):
             # time and data are stored separately to prevent slicing
             self.data = torch.empty((self.len, len(pred_vars), *coast_mask.shape))
             self.time = torch.empty((self.len, 2, *coast_mask.shape))
+
+            if self.use_forcings:
+                self.forcings = torch.empty((self.len, len(forcing_vars), *coast_mask.shape))
 
             h_xi = torch.from_numpy(dataset["dx"].values)
             h_eta = torch.from_numpy(dataset["dy"].values)
@@ -201,21 +221,29 @@ class Pactcs30Dataset(Dataset):
             if idx == 0:
                 logging.info(f"time encoding shape: {self.time[0].shape}")
 
-            features = []
+            pred_features = []
+            forcing_features = []
             
-            if self.grid:
-                for v in pred_vars:
-                    features.append(torch.from_numpy(datapoint[v].values))
+            dim = 0 if self.grid else -1
 
-                self.data[idx] = torch.stack(features)
-            else:
-                for v in pred_vars:
-                    features.append(torch.from_numpy(datapoint[v].values).flatten())
-                
-                self.data[idx] = torch.stack(features, dim=-1)
+            for v in pred_vars:
+                t = torch.from_numpy(datapoint[v].values)
+                pred_features.append(t if self.grid else t.flatten())
+
+            self.data[idx] = torch.stack(pred_features, dim=dim)
+
+            if self.use_forcings:
+                for v in forcing_vars:
+                    t = torch.from_numpy(datapoint[v].values)
+                    forcing_features.append(t if self.grid else t.flatten())
+
+                self.forcings[idx] = torch.stack(forcing_features, dim=dim)
 
             if idx == 0:
                 logging.info(f"First entry of dataset shape: {self.data[idx].shape}")
+                
+                if self.use_forcings:
+                    logging.info(f"First entry of forcings shape: {self.forcings[idx].shape}")
 
         with ThreadPoolExecutor((os.cpu_count() or 1)) as executor:
             list(executor.map(store_tensor, [i for i in range(self.len)]))
@@ -227,20 +255,26 @@ class Pactcs30Dataset(Dataset):
         goal_idx = idx + self.delta * self.rollout
 
         # start point of prediction
-        feature = self.data[idx]
-        # label for first and last prediction
-        label = torch.stack([self.data[idx + self.delta], self.data[goal_idx]])
-        time_steps = torch.arange(idx, goal_idx, self.delta)
+        features = self.data[idx]
 
         # necessary time encodings needed during rollout prediction
+        time_steps = torch.arange(idx, goal_idx, self.delta)
         time = torch.stack([self.time[i] for i in time_steps])
 
-        if self.grid:
-            metadata = torch.cat([self.metadata, time], dim=1)
+        if self.autoreg:
+            label = self.data[goal_idx]
         else:
-            metadata = torch.cat([self.metadata, time], dim=-1)
+            label = torch.stack([self.data[idx + self.delta], self.data[goal_idx]])
+
+        dim = 1 if self.grid else -1
+
+        if self.use_forcings:
+            forcings = torch.stack([self.forcings[i] for i in time_steps])
+            metadata = torch.cat([forcings, self.metadata, time], dim=dim)
+        else:
+            metadata = torch.cat([self.metadata, time], dim=dim)
                 
-        return feature, label, metadata
+        return features, label, metadata
 
     def get_mask(self):
         return self.bool_coast_mask
@@ -254,7 +288,57 @@ class Pactcs30Dataset(Dataset):
     def get_stat(self):
         return self.mean, self.std
 
-    def clean_pactcs30(
+    def clean_pactcs30(self, dataset):
+        """
+        Clean raw zarr pactcs30 data (time normalization, clipping, and u/v -> rho interpolation).
+        Not needed for preprocessed .nc files created by scripts/lerp.py.
+
+        Args:
+            dataset (xarray.Dataset): Raw zarr dataset to clean
+
+        Returns:
+            xarray.Dataset: Cleaned dataset ready for normalize_pactcs30
+        """
+        # normalize time
+        dataset["time"] = xr.where(
+            dataset["time"].dt.is_leap_year,
+            (dataset["time"].dt.dayofyear.values - 1) / 365,
+            (dataset["time"].dt.dayofyear.values - 1) / 364
+        )
+        logging.info(f"first and last time value {dataset['time'][0].values} / {dataset['time'][-1].values}")
+
+        # clip values below 0 to avoid plotting errors
+        dataset["NO3"] = dataset["NO3"].clip(min=0)
+        dataset["TOT_CHL"] = dataset["TOT_CHL"].clip(min=0)
+        logging.info(f"min NO3 and TOT_CHL values: {np.nanmin(dataset['NO3'])} / {np.nanmin(dataset['TOT_CHL'])}")
+
+        # linear interpolation to go from u to rho grid
+        u_first = dataset["u"].isel(xi_u=slice(0, -1))
+        u_last = dataset["u"].isel(xi_u=slice(1, None))
+        u_first["xi_u"] = u_first["xi_u"] + 1
+
+        u_rho = 0.5 * (u_first + u_last)
+        u_rho = u_rho.pad(xi_u=(1, 1), mode="edge")
+        u_rho = u_rho.rename({"xi_u": "xi_rho"})
+        u_rho = u_rho.assign_coords(xi_rho=dataset["xi_rho"])
+        dataset["u"] = u_rho
+        logging.info(f"interpolated u shape: {u_rho.shape}")
+
+        # linear interpolation to go from v to rho grid
+        v_first = dataset["v"].isel(eta_v=slice(0, -1))
+        v_last = dataset["v"].isel(eta_v=slice(1, None))
+        v_first["eta_v"] = v_first["eta_v"] + 1
+
+        v_rho = 0.5 * (v_first + v_last)
+        v_rho = v_rho.pad(eta_v=(1, 1), mode="edge")
+        v_rho = v_rho.rename({"eta_v": "eta_rho"})
+        v_rho = v_rho.assign_coords(eta_rho=dataset["eta_rho"])
+        dataset["v"] = v_rho
+        logging.info(f"interpolated v shape: {v_rho.shape}")
+
+        return dataset
+
+    def normalize_pactcs30(
         self,
         dataset,
         data_vars,
@@ -262,8 +346,7 @@ class Pactcs30Dataset(Dataset):
         keep_raw=["mask_rho", "angle"]
     ):
         """
-        Clean and prepare data for usage in training. Normalization happens during
-        this step.
+        Z-score normalizes the data for training.
     
         Args:
             dataset (xarray.Dataset): Dataset that's supposed to be cleaned
@@ -272,74 +355,25 @@ class Pactcs30Dataset(Dataset):
             keep_raw ([str]): All variables that should not be normalized
 
         Returns:
-            xarray.Dataset: Cleaned data in dataset.
+            xarray.Dataset: Normalized data in dataset
         """
-
-        # normalize time
-        dataset["time"] = xr.where(
-            dataset["time"].dt.is_leap_year,
-            (dataset["time"].dt.dayofyear.values - 1) / 365,
-            (dataset["time"].dt.dayofyear.values - 1) / 364
-        )
-        logging.info(f"first and last time value {dataset["time"][0].values} / {dataset["time"][-1].values}")
-
-        # clip values below 0 to avoid plotting errors
-        dataset["NO3"] = dataset["NO3"].clip(min=0)
-        dataset["TOT_CHL"] = dataset["TOT_CHL"].clip(min=0)
-        logging.info(f"min NO3 and TOT_CHL values: {np.nanmin(dataset["NO3"])} / {np.nanmin(dataset["TOT_CHL"])}")
-        
-        # linear interpolation to go from u to rho grid
-        u_first = dataset["u"].isel(xi_u=slice(0, -1))
-        u_last = dataset["u"].isel(xi_u=slice(1, None))
-        u_first["xi_u"] = u_first["xi_u"] + 1
-        
-        u_rho = 0.5 * (u_first + u_last)
-        u_rho = u_rho.pad(xi_u=(1,1), mode="edge")
-        u_rho = u_rho.rename({"xi_u" : "xi_rho"})
-        u_rho = u_rho.assign_coords(xi_rho=dataset["xi_rho"])
-        logging.info(f"interpolated u shape: {u_rho.shape}")
-    
-        # linear interpolation to go from v to rho grid
-        v_first = dataset["v"].isel(eta_v=slice(0, -1))
-        v_last = dataset["v"].isel(eta_v=slice(1, None))
-        v_first["eta_v"] = v_first["eta_v"] + 1
-        
-        v_rho = 0.5 * (v_first + v_last)
-        v_rho = v_rho.pad(eta_v=(1,1), mode="edge")
-        v_rho = v_rho.rename({"eta_v" : "eta_rho"})
-        v_rho = v_rho.assign_coords(eta_rho=dataset["eta_rho"])
-        logging.info(f"interpolated v shape: {v_rho.shape}")
     
         var_norm = [v for v in data_vars if v not in keep_raw]
     
         # get mean and standard deviation for normalization
         if len(self.mean) == 0:
             for v in var_norm:
-                match v:
-                    case "u":
-                        self.mean[v] = np.nanmean(u_rho)
-                        self.std[v] = np.nanstd(u_rho)
-                    case "v":
-                        self.mean[v] = np.nanmean(v_rho)
-                        self.std[v] = np.nanstd(v_rho)
-                    case _:
-                        self.mean[v] = np.nanmean(dataset[v])
-                        self.std[v] = np.nanstd(dataset[v])
-    
+                self.mean[v] = np.nanmean(dataset[v])
+                self.std[v] = np.nanstd(dataset[v])
+
         new = xr.Dataset()
     
         # select data that is needed for prediction
         for v in data_vars:
-            match v:
-                case "u":
-                    new[v] = u_rho.squeeze("s_rho")
-                case "v":
-                    new[v] = v_rho.squeeze("s_rho")
-                case _:
-                    if "s_rho" in dataset[v].dims:
-                        new[v] = dataset[v].squeeze("s_rho")
-                    else:
-                        new[v] = dataset[v]
+            if "s_rho" in dataset[v].dims:
+                new[v] = dataset[v].squeeze("s_rho")
+            else:
+                new[v] = dataset[v]
         
         # normalization of all data
         for v in var_norm:
@@ -595,34 +629,35 @@ class Pactcs30Dataset(Dataset):
         dataset=None,
         data_vars=None,
         batch_idx=0,
-        max_heads=10,
+        max_heads=None,
         max_arrows=100,
         px_per_arrow=40,
         shared_scale=True,
         invert_y=False,
         dpi=600,
     ):
-        """Save the first `max_heads` 2D warp fields and overlay head 0 on ocean regions of dataset variables.
+        """Save the first `max_heads` (or all if None) 2D warp fields and overlay on ocean regions of dataset variables.
 
         Args:
             flow (Tensor): Warp flow of shape `(B, num_heads, H, W, 2)`.
             base_grid (Tensor): Normalized grid of shape `(H, W, 2)`.
             img_path (str | Path): Base directory where PNGs will be written.
-            dataset (xarray.Dataset, optional): Dataset to overlay the first warp head on.
+            dataset (xarray.Dataset, optional): Dataset to overlay a warp head on.
             data_vars (list[str], optional): Variables to plot. Defaults to `self.pred_vars`.
             batch_idx (int, optional): Sample index in the batch. Defaults to 0.
-            max_heads (int, optional): Maximum number of warp heads to plot. Defaults to 10.
-            max_arrows (int | None, optional): Max arrows per spatial dimension. `None` plots all. Defaults to 60.
+            max_heads (int | None, optional): Maximum number of warp heads to plot. `None` plots all. Defaults to None.
+            max_arrows (int | None, optional): Max arrows per spatial dimension. `None` plots all. Defaults to 100.
             px_per_arrow (int, optional): Target pixels per arrow cell for figure sizing. Defaults to 40.
             shared_scale (bool, optional): Share arrow scaling across heads. Defaults to True.
             invert_y (bool, optional): Invert y-axis for North-up arrays. Defaults to False.
-            dpi (int, optional): Output image resolution. Defaults to 300.
+            dpi (int, optional): Output image resolution. Defaults to 600.
         """
         base_path = Path(img_path)
         heads_path = base_path / "warp_heads"
         heads_path.mkdir(parents=True, exist_ok=True)
 
-        f = flow[batch_idx, :max_heads].detach().cpu().numpy()
+        f = flow[batch_idx] if max_heads is None else flow[batch_idx, :max_heads]
+        f = f.detach().cpu().numpy()
         grid = base_grid.detach().cpu().numpy()
 
         num_heads = f.shape[0]
@@ -706,7 +741,8 @@ class Pactcs30Dataset(Dataset):
             overlay_path = base_path / "warp_overlays"
             overlay_path.mkdir(parents=True, exist_ok=True)
 
-            f0 = f[2]  # First warp head: (H_f, W_f, 2)
+            head_idx = 21
+            f0 = f[head_idx]  # First warp head: (H_f, W_f, 2)
             H_ds = dataset.sizes["eta_rho"]
             W_ds = dataset.sizes["xi_rho"]
 
@@ -780,28 +816,31 @@ class Pactcs30Dataset(Dataset):
                 if invert_y:
                     ax.invert_yaxis()
 
-                ax.set_title(f"{v} + Warp Head 02")
+                ax.set_title(f"{v} + Warp Head {head_idx}")
                 fig.savefig(overlay_path / f"{v}_warp_overlay.png", dpi=dpi, bbox_inches="tight")
                 plt.close(fig)
     
     def curlin_fit(
             self,
             warp_heads,
-            batch_idx=0
+            batch_idx=0,
+            stat_path=None,
+            min_lat=-40.0
             ):
         """
         Measure how well the Flowers model can deal with the curvilinear grid.
-        Calculates the correlation of cell size to displacement field magnitude
-        when fixing u/v magnitude and correlation between angle of the curvilinear
-        grid and the angle of the displacement field.
+        Calculates partial correlations between inverse grid cell width (1/sqrt(dA)),
+        velocity magnitude, and displacement field magnitude, circular correlations
+        with grid rotation, and mean resultant lengths R per head.
 
         Args:
-            warp_heads (torch.Tensor()): Displacement fields of shape `(B, num_heads, H, W, 2)`.
-            img_path (str | Path): Base directory where PNGs will be written.
-            batch_idx (int): Which batch of warp heads to use
+            warp_heads (torch.Tensor): Displacement fields of shape `(B, num_heads, H, W, 2)`.
+            batch_idx (int): Which batch sample of warp heads to use.
+            stat_path (str | Path, optional): If provided, writes summary and per-head stats to this file.
+            min_lat (float | None): Minimum latitude (degrees) to include; excludes cells below this. Defaults to -40.0.
 
         Returns:
-            ((int, int), (int, int)): mean and variance of correlations.
+            dict: Summary and per-head correlation / R statistics.
         """
 
         if self.model_name != "flower":
@@ -811,14 +850,15 @@ class Pactcs30Dataset(Dataset):
         angle = self.angle.to_numpy()
         u = self.u.isel(time=batch_idx).to_numpy()
         v = self.v.isel(time=batch_idx).to_numpy()
+        lat_min = float(self.lat_min)
+        lat_max = float(self.lat_max)
+        lat = ((self.lat_rho.to_numpy() + 1.0) / 2.0) * (lat_max - lat_min) + lat_min
         mask = self.get_mask().detach().cpu().numpy()
         warp_heads = warp_heads.detach().cpu().numpy()
 
         u = (u * self.std["u"]) + self.mean["u"]
         v = (v * self.std["v"]) + self.mean["v"]
 
-        flipped = angle[:, ::-1]
-        mask_flipped = mask[:, ::-1]
         area = (area * self.std["dA"]) + self.mean["dA"]
         area = 1 / np.sqrt(area)
 
@@ -831,23 +871,30 @@ class Pactcs30Dataset(Dataset):
                 raise ValueError(f"Dataset has shape {ds_w}, {ds_h} but warp fields have shape {warp_w}, {warp_h}, dimensions must match!")
             
             x_pad, y_pad = self.pad
-            # shape [heads, W, H]
+            # shape [heads, H, W, 2]
             warp_heads = warp_heads[:, x_pad:-x_pad, y_pad:-y_pad]
 
-            # shape [W, H]
+            # shape [H, W]
             area = area[x_pad:-x_pad, y_pad:-y_pad]
             angle = angle[x_pad:-x_pad, y_pad:-y_pad]
             u = u[x_pad:-x_pad, y_pad:-y_pad]
             v = v[x_pad:-x_pad, y_pad:-y_pad]
+            lat = lat[x_pad:-x_pad, y_pad:-y_pad]
             mask = mask[x_pad:-x_pad, y_pad:-y_pad]
+
+        if min_lat is not None:
+            mask = mask & (lat >= min_lat)
+
+        flipped = angle[:, ::-1]
+        mask_flipped = mask[:, ::-1]
 
         # correlation of displacement field and cell size for fixed u/v
 
         vel = np.sqrt(u ** 2 + v ** 2)
         vel_rad = np.arctan2(v, u)
 
-        r_grid = np.hypot(np.sin(angle[mask]).mean(), np.cos(angle[mask]).mean())
-        r_vel = np.hypot(np.sin(vel_rad[mask]).mean(), np.cos(vel_rad[mask]).mean())
+        r_grid = float(np.hypot(np.sin(angle[mask]).mean(), np.cos(angle[mask]).mean()))
+        r_vel = float(np.hypot(np.sin(vel_rad[mask]).mean(), np.cos(vel_rad[mask]).mean()))
         logging.info(f"Mean resultant length R - grid angle: {r_grid:.4f}, velocity angle: {r_vel:.4f}")
 
         vel_parcorr = []
@@ -859,7 +906,7 @@ class Pactcs30Dataset(Dataset):
         for f in warp_heads:
             f_mag = np.sqrt(np.square(f[..., 0]) + np.square(f[..., 1]))
             f_rad = np.arctan2(f[..., 1], f[..., 0])
-            arrow_r.append(np.hypot(np.sin(f_rad[mask]).mean(), np.cos(f_rad[mask]).mean()))
+            arrow_r.append(float(np.hypot(np.sin(f_rad[mask]).mean(), np.cos(f_rad[mask]).mean())))
 
             corr = np.corrcoef([area[mask], f_mag[mask], vel[mask]])
 
@@ -868,8 +915,8 @@ class Pactcs30Dataset(Dataset):
             r_area_vel = corr[0, 2]
             r_mag_vel = corr[1, 2]
 
-            vel_parcorr.append((r_area_mag - r_area_vel * r_mag_vel) / np.sqrt((1 - r_area_vel ** 2) * (1 - r_mag_vel ** 2)))
-            area_parcorr.append((r_mag_vel - r_area_vel * r_area_mag) / np.sqrt((1 - r_area_vel ** 2) * (1 - r_area_mag ** 2)))
+            vel_parcorr.append(float((r_area_mag - r_area_vel * r_mag_vel) / np.sqrt((1 - r_area_vel ** 2) * (1 - r_mag_vel ** 2))))
+            area_parcorr.append(float((r_mag_vel - r_area_vel * r_area_mag) / np.sqrt((1 - r_area_vel ** 2) * (1 - r_area_mag ** 2))))
 
             # Jammalamadaka-Sarma circular correlation
             grid_mean = np.arctan2(np.sin(angle[mask]).sum(), np.cos(angle[mask]).sum())
@@ -880,25 +927,68 @@ class Pactcs30Dataset(Dataset):
             sin_flipped = np.sin(flipped[mask_flipped] - flipped_mean)
             sin_arrow = np.sin(f_rad[mask] - arrow_mean)
 
-            grid_corr.append(np.sum(sin_grid * sin_arrow) / np.sqrt(np.sum(sin_grid ** 2) * np.sum(sin_arrow ** 2)))
-            flipped_corr.append(np.sum(sin_flipped * sin_arrow) / np.sqrt(np.sum(sin_flipped ** 2) * np.sum(sin_arrow ** 2)))
+            grid_corr.append(float(np.sum(sin_grid * sin_arrow) / np.sqrt(np.sum(sin_grid ** 2) * np.sum(sin_arrow ** 2))))
+            flipped_corr.append(float(np.sum(sin_flipped * sin_arrow) / np.sqrt(np.sum(sin_flipped ** 2) * np.sum(sin_arrow ** 2))))
 
         logging.info(
             f"Mean resultant length R - arrow angle (across heads): "
             f"mean={np.mean(arrow_r):.4f}, min={np.min(arrow_r):.4f}, max={np.max(arrow_r):.4f}"
         )
 
-        vel_parcorr.sort()
-        area_parcorr.sort()
+        stats = {
+            "vel_parcorr": (float(np.mean(vel_parcorr)), float(np.var(vel_parcorr))),
+            "area_parcorr": (float(np.mean(area_parcorr)), float(np.var(area_parcorr))),
+            "grid_corr": (float(np.mean(grid_corr)), float(np.var(grid_corr))),
+            "flipped_corr": (float(np.mean(flipped_corr)), float(np.var(flipped_corr))),
+            "r_grid": r_grid,
+            "r_vel": r_vel,
+            "arrow_r": (float(np.mean(arrow_r)), float(np.var(arrow_r))),
+            "per_head": {
+                "vel_parcorr": vel_parcorr,
+                "area_parcorr": area_parcorr,
+                "arrow_r": arrow_r,
+                "grid_corr": grid_corr,
+                "flipped_corr": flipped_corr,
+            },
+        }
 
-        logging.info(
-            f"Correlation of heads (fixed velocity): {vel_parcorr}"
-            f"Correlation of heads (fixed area): {area_parcorr}"
-        )
-        
-        vel_res = (np.mean(vel_parcorr), np.var(vel_parcorr))
-        area_res = (np.mean(area_parcorr), np.var(area_parcorr))
-        grid_res = (np.mean(grid_corr), np.var(grid_corr))
-        flipped_res = (np.mean(flipped_corr), np.var(flipped_corr))
+        if stat_path is not None:
+            stat_file = Path(stat_path)
+            stat_file.parent.mkdir(parents=True, exist_ok=True)
 
-        return vel_res, area_res, grid_res, flipped_res
+            lines = [
+                "Partial correlation of arrow and grid cell magnitude (1/sqrt(dA)) for fixed velocity:",
+                f"Mean: {stats['vel_parcorr'][0]}",
+                f"Variance: {stats['vel_parcorr'][1]}",
+                "",
+                "Partial correlation of arrow and velocity magnitude for fixed grid cell size:",
+                f"Mean: {stats['area_parcorr'][0]}",
+                f"Variance: {stats['area_parcorr'][1]}",
+                "",
+                "Circular correlation of grid and arrow angle:",
+                f"Mean: {stats['grid_corr'][0]}",
+                f"Variance: {stats['grid_corr'][1]}",
+                "",
+                "Circular correlation of flipped grid and arrow angle:",
+                f"Mean: {stats['flipped_corr'][0]}",
+                f"Variance: {stats['flipped_corr'][1]}",
+                "",
+                "Mean resultant length R:",
+                f"Grid angle: {r_grid:.6f}",
+                f"Velocity angle: {r_vel:.6f}",
+                f"Arrow angle (across heads): mean={stats['arrow_r'][0]:.6f}, var={stats['arrow_r'][1]:.6f}, min={min(arrow_r):.6f}, max={max(arrow_r):.6f}",
+                "",
+                "Per-head statistics (indexed by head):",
+                "head | r_cell(fixed_vel) | r_vel(fixed_cell) |  R_arrow | r_grid_angle | r_flipped_angle",
+                "-----+-------------------+-------------------+----------+--------------+----------------",
+            ]
+
+            for h in range(len(arrow_r)):
+                lines.append(
+                    f"  {h:02d} | {vel_parcorr[h]:+17.6f} | {area_parcorr[h]:+17.6f} | {arrow_r[h]:8.6f} | {grid_corr[h]:+12.6f} | {flipped_corr[h]:+15.6f}"
+                )
+
+            with open(stat_file, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+
+        return stats

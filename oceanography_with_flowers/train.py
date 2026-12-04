@@ -8,6 +8,7 @@ from torch.utils.data import DataLoader
 from torch.optim.lr_scheduler import (
     LinearLR,
     CosineAnnealingLR,
+    ConstantLR,
     SequentialLR
 )
 from omegaconf import OmegaConf
@@ -48,10 +49,17 @@ def main(model_path, data_path):
     split = data_cfg.split
     weight_path = data_cfg.weight_path
     wandb_path = data_cfg.wandb_path
+    filetype = data_cfg.filetype
+    forcings = data_cfg.forcings
     delta = data_cfg.delta
     rollout = data_cfg.rollout
     width = data_cfg.width
     height = data_cfg.height
+
+    if forcings:
+        forcing_vars = data_cfg.forcing_vars
+    else:
+        forcing_vars = None
 
     project_name = model_cfg.project_name
     model_name = model_cfg.model_name
@@ -95,7 +103,7 @@ def main(model_path, data_path):
 
     timespans = []
     for i in range(len(split) - 1):
-        timespans.append([year for year in range(split[i], split[i+1])])
+        timespans.append(list(range(split[i], split[i+1])))
 
     dls = []
     stat_vars = None
@@ -111,11 +119,13 @@ def main(model_path, data_path):
             pred_vars,
             meta_vars,
             pad,
+            forcing_vars=forcing_vars,
             stat_vars=stat_vars,
             delta=delta,
             rollout=ds_rollout,
             timespan=ts,
-            latent_dim=latent_dim
+            filetype=filetype,
+            latent_dim=latent_dim,
         )
 
         if i == 0:
@@ -129,9 +139,10 @@ def main(model_path, data_path):
             )
         )
 
-    total_steps = math.ceil(len(dls[0]) * epochs)
+    total_steps = len(dls[0]) * epochs
     warmup_steps = math.ceil(total_steps * 0.05) # 5% of total epochs are warmup
-    decay_steps = total_steps - warmup_steps
+    finetune_steps = math.ceil(total_steps * 0.1)
+    decay_steps = total_steps - warmup_steps - finetune_steps
     logging.info(f"scheduler steps: {warmup_steps} / {decay_steps}")
 
     warmup_scheduler = instantiate(
@@ -146,11 +157,13 @@ def main(model_path, data_path):
         T_max=decay_steps
     )
 
+    id_scheduler = ConstantLR(optimizer, factor=1.0e-3, total_iters=finetune_steps)
+
     scheduler = instantiate(
         model_cfg.scheduler,
         optimizer=optimizer,
-        schedulers=[warmup_scheduler, decay_scheduler],
-        milestones=[warmup_steps]
+        schedulers=[warmup_scheduler, decay_scheduler, id_scheduler],
+        milestones=[warmup_steps, warmup_steps + decay_steps]
     )
 
     config = OmegaConf.to_container(model_cfg, resolve=True)
@@ -186,12 +199,14 @@ if __name__ == "__main__":
     )
 
     parser = argparse.ArgumentParser(description="Train and validate models on pactcs30 data")
+
     parser.add_argument(
         "--model-path",
         type=str,
         required=True,
         help="Path to model config file",
     )
+
     parser.add_argument(
         "--data-path",
         type=str,

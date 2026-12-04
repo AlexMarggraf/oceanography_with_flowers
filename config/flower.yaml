@@ -1,6 +1,6 @@
 project_name: "h200_rollout" # the weights and biases project name
 model_name: "flower" 
-run_id: "56sklqw0" # only needed for testing
+run_id: "yeub3akl" # only needed for testing
 epochs: 100
 batch_size: 25
 pad_x: 1 # padding in x dimension
@@ -8,7 +8,7 @@ pad_y: 2 # padding in y dimension
 
 model:
   _target_: __main__.Flower
-  dim_in: 20
+  dim_in: 30
   dim_out: 10
   n_spatial_dims: 2
   lifting_dim: 160

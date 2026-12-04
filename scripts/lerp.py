@@ -7,7 +7,7 @@ from scipy.spatial import cKDTree
 from scipy.sparse import csr_matrix
 
 from oceanography_with_flowers.utils import (
-    open_pactcs30,
+    open_pactcs30_zarr,
     open_humpac15,
     RealTimeStreamHandler
 )
@@ -19,14 +19,53 @@ time_map = dict(zip(atm_vars, time_vars))
 def main(path):
 
     for year in range(2000, 2020):
-        ocean =  open_pactcs30(path, year)
+        ocean =  open_pactcs30_zarr(path, year)
         atm = open_humpac15(path, year)
 
-        augmented = augment_pactcs30(atm, ocean)
+        aug = augment_pactcs30(atm, ocean)
+
+        # normalize time
+        aug["time"] = xr.where(
+            aug["time"].dt.is_leap_year,
+            (aug["time"].dt.dayofyear.values - 1) / 365,
+            (aug["time"].dt.dayofyear.values - 1) / 364
+        )
+        aug["time"].encoding.clear()
+        aug["time"].attrs.clear()
+
+        # clip values below 0 to avoid plotting errors
+        aug["NO3"] = aug["NO3"].clip(min=0)
+        aug["TOT_CHL"] = aug["TOT_CHL"].clip(min=0)
+        aug["swrad"] = aug["swrad"].clip(min=0)
+
+        # linear interpolation to go from u to rho grid
+        u_first = aug["u"].isel(xi_u=slice(0, -1))
+        u_last = aug["u"].isel(xi_u=slice(1, None))
+        u_first["xi_u"] = u_first["xi_u"] + 1
+        
+        u_rho = 0.5 * (u_first + u_last)
+        u_rho = u_rho.pad(xi_u=(1,1), mode="edge")
+        u_rho = u_rho.rename({"xi_u" : "xi_rho"})
+        u_rho = u_rho.assign_coords(xi_rho=aug["xi_rho"])
+        logging.info(f"interpolated u shape: {u_rho.shape}")
+    
+        # linear interpolation to go from v to rho grid
+        v_first = aug["v"].isel(eta_v=slice(0, -1))
+        v_last = aug["v"].isel(eta_v=slice(1, None))
+        v_first["eta_v"] = v_first["eta_v"] + 1
+        
+        v_rho = 0.5 * (v_first + v_last)
+        v_rho = v_rho.pad(eta_v=(1,1), mode="edge")
+        v_rho = v_rho.rename({"eta_v" : "eta_rho"})
+        v_rho = v_rho.assign_coords(eta_rho=aug["eta_rho"])
+        logging.info(f"interpolated v shape: {v_rho.shape}")
+
+        aug["u"] = u_rho.astype("float32")
+        aug["v"] = v_rho.astype("float32")
 
         # keeping all vars in case i need them at some point
-        encoding = {v: {"zlib": False} for v in augmented.data_vars}
-        augmented.to_netcdf(f"{path}/pactcs30_{year}.nc", engine="h5netcdf", encoding=encoding)
+        encoding = {v: {"zlib": False} for v in aug.data_vars}
+        aug.to_netcdf(f"{path}/pactcs30_{year}.nc", engine="h5netcdf", encoding=encoding)
         logging.info(f"Interpolated forcings onto ocean data for year {year}")
 
 def gis_to_3d(lon, lat):

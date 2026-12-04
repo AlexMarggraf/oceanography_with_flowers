@@ -1,11 +1,13 @@
 import math
 import csv
+import shutil
 import logging
 import torch
 import wandb
+import neuralop
 from pathlib import Path
 
-class Pactcs30Trainer():
+class Pactcs30Trainer:
     """
     A trainer for the pactcs30 dataset which trains and validates the data.
     The trainer optimizes for both one-step and rollout prediction.
@@ -55,7 +57,7 @@ class Pactcs30Trainer():
             self.real_grid = dls[0].dataset.get_real_grid().to(device, non_blocking=True)
 
     def train_model(self, do_rollout):
-        total_loss = 0
+        # total_loss = 0
         step_loss = 0
         rollout_loss = 0
         no_batches = len(self.dls[0])
@@ -67,24 +69,26 @@ class Pactcs30Trainer():
             label = label.to(self.device, non_blocking=True)
             metadata = metadata.to(self.device, non_blocking=True)
 
-            # One step prediction
-            if self.gaot:
-                curr_state = torch.cat([curr_state, metadata[:, 0]], dim=-1)
-                curr_state = self.model(self.latent_grid, self.real_grid, curr_state)
-                mask = self.mask.view(1, -1, 1).expand_as(label[:, 0])
-            else:
-                curr_state = torch.cat([curr_state, metadata[:, 0]], dim=1)
-                curr_state = self.model(curr_state)
-                mask = self.mask.expand_as(label[:, 0])
+            with torch.set_grad_enabled(not do_rollout):
+                # One step prediction
+                if self.gaot:
+                    curr_state = torch.cat([curr_state, metadata[:, 0]], dim=-1)
+                    curr_state = self.model(self.latent_grid, self.real_grid, curr_state)
+                    mask = self.mask.view(1, -1, 1).expand_as(label[:, 0])
+                else:
+                    curr_state = torch.cat([curr_state, metadata[:, 0]], dim=1)
+                    curr_state = self.model(curr_state)
+                    mask = self.mask.expand_as(label[:, 0])
 
-            loss = self.loss_fn(curr_state[mask], label[:, 0][mask])
+                loss = self.loss_fn(curr_state[mask], label[:, 0][mask])
 
-            step_loss += loss.item()
+                step_loss += loss.item()
 
-            if do_rollout:
-                total_loss += loss.item()
+                """ if do_rollout:
+                    total_loss += loss.item() """
 
-            loss.backward()
+                if not do_rollout:   
+                    loss.backward()
 
             if self.first_pass:
                 if self.gaot:
@@ -109,7 +113,7 @@ class Pactcs30Trainer():
 
                 loss = self.loss_fn(curr_state[mask], label[:, 1][mask])
 
-                total_loss += loss.item()
+                #total_loss += loss.item()
                 rollout_loss += loss.item()
                 
                 loss.backward()
@@ -120,9 +124,9 @@ class Pactcs30Trainer():
 
         step_loss /= no_batches
         rollout_loss /= no_batches
-        total_loss /= no_batches
+        #total_loss /= no_batches
 
-        return step_loss, rollout_loss, total_loss
+        return step_loss, rollout_loss #, total_loss
     
     def validate_model(self, best_loss, img_path=None):
         total_loss = 0
@@ -264,12 +268,13 @@ class Pactcs30Trainer():
             writer.writerow(stat_vars[1])
 
         best_loss = float("inf")
-        rollout_start = math.floor(self.epochs * 0.2)
+        best_tot_loss = 0.0
+        rollout_start = math.floor(self.epochs * 0.9)
         
         for epoch in range(self.epochs):
             do_rollout = True if (epoch + 1) > rollout_start else False
 
-            step_loss, rollout_loss, total_loss = self.train_model(do_rollout) 
+            step_loss, rollout_loss = self.train_model(do_rollout) 
             step_val, rollout_val, total_val = self.validate_model(best_loss, img_path=f"{wandb_path}/img/{self.model_name}/{run.id}")
 
             if epoch == 0:
@@ -280,14 +285,30 @@ class Pactcs30Trainer():
             wandb.log({
                 "step_loss": step_loss,
                 "rollout_loss": rollout_loss,
-                "total_loss": total_loss,
+                #"total_loss": total_loss,
                 "step_val": step_val,
                 "rollout_val": rollout_val,
                 "total_val": total_val
             })
 
-            if total_val < best_loss:
-                best_loss = total_val
+            if (epoch + 1) <= rollout_start:
+                cmp_val = step_val
+            else:
+                cmp_val = total_val
+
+            if cmp_val < best_loss:
+                best_loss = cmp_val
+                best_tot_loss = total_val
                 torch.save(self.model.state_dict(), weight_path / "best_loss.pt")
+            
+            if (epoch + 1) == rollout_start:
+                shutil.copy2(weight_path / "best_loss.pt", weight_path / "best_step_loss.pt")
+                with torch.serialization.safe_globals([torch._C._nn.gelu, neuralop.layers.spectral_convolution.SpectralConv]):
+                    state_dict = torch.load(weight_path / "best_loss.pt", map_location=self.device, weights_only=True)
+                    state_dict.pop("_metadata", None)
+                    self.model.load_state_dict(state_dict)
+
+                best_loss = best_tot_loss
+            
 
         wandb.finish()
