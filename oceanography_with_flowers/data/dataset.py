@@ -43,7 +43,6 @@ class Pactcs30Dataset(Dataset):
         stat_vars = None,
         delta=5,
         rollout=1,
-        autoreg=False,
         keep_raw=["mask_rho", "angle"],
         timespan=[2010],
         depth=1,
@@ -54,7 +53,6 @@ class Pactcs30Dataset(Dataset):
         self.pred_vars = pred_vars
         self.delta = delta
         self.rollout = rollout
-        self.autoreg = autoreg
         self.pad = pad
         self.grid = False if model_name == "gaot" else True
         self.latent_dim = latent_dim
@@ -260,11 +258,7 @@ class Pactcs30Dataset(Dataset):
         # necessary time encodings needed during rollout prediction
         time_steps = torch.arange(idx, goal_idx, self.delta)
         time = torch.stack([self.time[i] for i in time_steps])
-
-        if self.autoreg:
-            label = self.data[goal_idx]
-        else:
-            label = torch.stack([self.data[idx + self.delta], self.data[goal_idx]])
+        label = torch.stack([self.data[idx + self.delta], self.data[goal_idx]])
 
         dim = 1 if self.grid else -1
 
@@ -288,6 +282,10 @@ class Pactcs30Dataset(Dataset):
     def get_stat(self):
         return self.mean, self.std
 
+    def update_rollout(self, rollout):
+        self.metadata = self.metadata[:1].expand(rollout, *self.metadata.shape[1:])
+        self.rollout = rollout
+            
     def clean_pactcs30(self, dataset):
         """
         Clean raw zarr pactcs30 data (time normalization, clipping, and u/v -> rho interpolation).
@@ -825,7 +823,7 @@ class Pactcs30Dataset(Dataset):
             warp_heads,
             batch_idx=0,
             stat_path=None,
-            min_lat=-40.0
+            min_lat=-30.0
             ):
         """
         Measure how well the Flowers model can deal with the curvilinear grid.
