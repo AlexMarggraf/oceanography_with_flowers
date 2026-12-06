@@ -146,13 +146,13 @@ class Pactcs30Trainer:
                 if self.gaot:
                     curr_state = torch.cat([curr_state, metadata[:, 0]], dim=-1)
                     curr_state = self.model(self.latent_grid, self.real_grid, curr_state)
-                    mask = self.mask.view(1, -1, 1).expand_as(label[:, 0])
+                    mask = self.mask.view(1, -1, 1).expand_as(label[:, 0, :, :10])
+                    loss = self.loss_fn(curr_state[:, :, :10][mask], label[:, 0, :, :10][mask])
                 else:
                     curr_state = torch.cat([curr_state, metadata[:, 0]], dim=1)
                     curr_state = self.model(curr_state)
-                    mask = self.mask.expand_as(label[:, 0])
-
-                loss = self.loss_fn(curr_state[mask], label[:, 0][mask])
+                    mask = self.mask.expand_as(label[:, 0, :10])
+                    loss = self.loss_fn(curr_state[:, :10][mask], label[:, 0, :10][mask])
 
                 total_loss += loss.item()
                 step_loss += loss.item()
@@ -166,7 +166,10 @@ class Pactcs30Trainer:
                         curr_state = torch.cat([curr_state, metadata[:, i]], dim=1)
                         curr_state = self.model(curr_state)
 
-                loss = self.loss_fn(curr_state[mask], label[:, 1][mask])
+                if self.gaot:
+                    loss = self.loss_fn(curr_state[:, :, :10][mask], label[:, 1, :, :10][mask])
+                else:
+                    loss = self.loss_fn(curr_state[:, :10][mask], label[:, 1, :10][mask])
 
                 total_loss += loss.item()
                 rollout_loss += loss.item()
@@ -309,6 +312,9 @@ class Pactcs30Trainer:
                     self.model.load_state_dict(state_dict)
 
                 best_loss = best_tot_loss
+
+                with open(weight_path / "best_loss.txt", "w", encoding="utf-8") as f:
+                    f.write(f"{best_loss}\n")
             
 
         wandb.finish()
