@@ -56,7 +56,7 @@ class Pactcs30Trainer:
             self.latent_grid = dls[0].dataset.get_latent_grid().to(device, non_blocking=True)
             self.real_grid = dls[0].dataset.get_real_grid().to(device, non_blocking=True)
 
-    def train_model(self, do_rollout):
+    def train_model(self, do_rollout, joint_loss=False):
         # total_loss = 0
         step_loss = 0
         rollout_loss = 0
@@ -69,7 +69,8 @@ class Pactcs30Trainer:
             label = label.to(self.device, non_blocking=True)
             metadata = metadata.to(self.device, non_blocking=True)
 
-            with torch.set_grad_enabled(not do_rollout):
+            step_grad = (not do_rollout) or joint_loss
+            with torch.set_grad_enabled(step_grad):
                 # One step prediction
                 if self.gaot:
                     curr_state = torch.cat([curr_state, metadata[:, 0]], dim=-1)
@@ -87,7 +88,7 @@ class Pactcs30Trainer:
                 """ if do_rollout:
                     total_loss += loss.item() """
 
-                if not do_rollout:   
+                if step_grad:
                     loss.backward()
 
             if self.first_pass:

@@ -21,7 +21,8 @@ from oceanography_with_flowers.model import (
     ScOT,
     GAOT
 )
-from oceanography_with_flowers.data.dataset import Pactcs30Dataset
+
+from oceanography_with_flower.data.dataset import Pactcs30Dataset
 from oceanography_with_flowers.trainer import Pactcs30Trainer
 from oceanography_with_flowers.gaot_config import ModelConfig
 from oceanography_with_flowers.utils import RealTimeStreamHandler
@@ -43,6 +44,14 @@ def main(model_path, data_path):
     logging.info(f"model config:\n{OmegaConf.to_yaml(model_cfg)}")
     logging.info(f"data config:\n{OmegaConf.to_yaml(data_cfg)}")
 
+    mode = model_cfg.mode
+
+    match mode:
+        case "ocean":
+            forcing_vars = None
+        case "get":
+            forcing_vars = data_cfg.forcing_vars
+
     path = data_cfg.path
     meta_vars = data_cfg.meta_vars
     pred_vars = data_cfg.pred_vars
@@ -50,16 +59,10 @@ def main(model_path, data_path):
     weight_path = data_cfg.weight_path
     wandb_path = data_cfg.wandb_path
     filetype = data_cfg.filetype
-    forcings = data_cfg.forcings
     delta = data_cfg.delta
     rollout = data_cfg.rollout
     width = data_cfg.width
     height = data_cfg.height
-
-    if forcings:
-        forcing_vars = data_cfg.forcing_vars
-    else:
-        forcing_vars = None
 
     project_name = model_cfg.project_name
     model_name = model_cfg.model_name
@@ -157,7 +160,8 @@ def main(model_path, data_path):
         T_max=decay_steps
     )
 
-    id_scheduler = ConstantLR(optimizer, factor=1.0e-3, total_iters=finetune_steps)
+    ft_factor = model_cfg.decay_scheduler.eta_min / model_cfg.optimizer.lr
+    id_scheduler = ConstantLR(optimizer, factor=ft_factor, total_iters=finetune_steps)
 
     scheduler = instantiate(
         model_cfg.scheduler,

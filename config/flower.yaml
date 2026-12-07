@@ -1,8 +1,9 @@
 project_name: "h200_rollout" # the weights and biases project name
 model_name: "flower" 
-run_id: "yeub3akl" # only needed for testing
-epochs: 100
+run_id: "sv9gjd25" # only needed for testing
+epochs: 1
 batch_size: 25
+mode: "get"
 pad_x: 1 # padding in x dimension
 pad_y: 2 # padding in y dimension
 
@@ -22,7 +23,7 @@ loss_fn:
   
 optimizer:
   _target_: torch.optim.AdamW
-  lr: 1.0e-3
+  lr: 3.0e-7
   weight_decay: 1.0e-2
 
 warmup_scheduler:
