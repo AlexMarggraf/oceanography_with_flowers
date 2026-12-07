@@ -19,17 +19,19 @@ class Pactcs30Dataset(Dataset):
 
     Args:
         path (str): Path to the stored data
-        model_name (str): Name of Model, ("fno", "flower", "cnunet", "scot", "gaot")
-        data_vars ([str]): All variables needed from the dataset
-        pred_vars ([str]): All variables that should be predicted
-        pad ((int, int)) | None: How much the image needs to be padded
-        delta int: How big one prediction step is
-        rollout: How many rollout steps are made
-        keep_raw ([str]): All variables that shouldn't be normalized
-        timespan ([int]): What years should be loaded
-        depth (int): Amount of depth levels
-        grid (bool): Whether the data should be stored as grid or graph
-        latent_dim ((int, int)): Dimensions of the latent grid when gaot is used
+        model_name (str): Name of model ("fno", "flower", "cnunet", "scot", "gaot")
+        pred_vars (list[str]): Ocean variables to predict
+        meta_vars (list[str]): Static grid metadata variables to load
+        pad (tuple[int, int] | None): Spatial padding (eta, xi) applied to the grid
+        forcing_vars (list[str] | None): Optional atmospheric forcing variables
+        stat_vars (tuple[dict, dict] | None): Precomputed (mean, std) dicts for normalization
+        delta (int): Time step size in days for one prediction step
+        rollout (int): Number of rollout steps per sample
+        keep_raw (list[str]): Variables excluded from z-score normalization
+        timespan (list[int]): Years to load
+        depth (int): Number of depth levels
+        filetype (str): Input file format ("nc" or "zarr")
+        latent_dim (tuple[int, int]): Latent grid dimensions when GAOT is used
     """
 
     def __init__(
@@ -170,7 +172,7 @@ class Pactcs30Dataset(Dataset):
             angle = torch.from_numpy(dataset["angle"].values)
             area = torch.from_numpy(dataset["dA"].values)
 
-            # coast_mask, scaling, and rotation of grid
+            # grid Jacobian (scaling & rotation), coast_mask, area, and normalized lat/lon
             metadata = torch.stack(
                 [
                     h_xi * torch.cos(angle),
@@ -255,15 +257,22 @@ class Pactcs30Dataset(Dataset):
         # start point of prediction
         features = self.data[idx]
 
-        # necessary time encodings needed during rollout prediction
+        # time encodings, targets, and optional [t, t + delta] forcings for rollout
         time_steps = torch.arange(idx, goal_idx, self.delta)
         time = torch.stack([self.time[i] for i in time_steps])
         label = torch.stack([self.data[idx + self.delta], self.data[goal_idx]])
 
         dim = 1 if self.grid else -1
+        f_dim = 0 if self.grid else -1
 
         if self.use_forcings:
-            forcings = torch.stack([self.forcings[i] for i in time_steps])
+            f_steps = [
+                torch.cat([self.forcings[i], self.forcings[i + self.delta]], dim=f_dim)
+                for i in time_steps
+            ]
+            
+            forcings = torch.stack(f_steps)
+            """ forcings = torch.stack([self.forcings[i] for i in time_steps]) """
             metadata = torch.cat([forcings, self.metadata, time], dim=dim)
         else:
             metadata = torch.cat([self.metadata, time], dim=dim)
@@ -347,7 +356,7 @@ class Pactcs30Dataset(Dataset):
         Z-score normalizes the data for training.
     
         Args:
-            dataset (xarray.Dataset): Dataset that's supposed to be cleaned
+            dataset (xarray.Dataset): Cleaned dataset to normalize
             data_vars ([str]): All variables to include from dataset
             pad ((int, int)) | None: The amount of rows / columns to pad the data to
             keep_raw ([str]): All variables that should not be normalized
@@ -498,6 +507,8 @@ class Pactcs30Dataset(Dataset):
                 If provided, these limits override automatic scaling.
             return_scales (bool): If True, computes and returns the dictionary
                 of scales used across all variables. Defaults to False.
+            mask_coast (bool): If True, masks land cells using `mask_rho == 1`. Defaults to True.
+            curvilinear (bool): If True, plots in `(xi_rho, eta_rho)` grid coordinates instead of lon/lat. Defaults to False.
 
         Returns:
             dict: {var_name: (vmin, vmax)} if return_scales is True, else None.
@@ -527,7 +538,7 @@ class Pactcs30Dataset(Dataset):
             if scales is not None and v in scales:
                 vmin, vmax = scales[v]
             else:
-                # calculate vmin and vmax to keep same scales between lable and prediction plots
+                # calculate vmin and vmax to keep same scales between label and prediction plots
                 vmin, vmax = np.nanpercentile(da, 2), np.nanpercentile(da, 98)
 
             if return_scales:
@@ -582,7 +593,6 @@ class Pactcs30Dataset(Dataset):
             data_vars (list[str], optional): Variables to plot. Defaults to `self.pred_vars`.
             error_type (str, optional): `"signed"` (`pred - label`) or `"abs"` (`|pred - label|`).
                 Defaults to `"signed"`.
-            mask_coast (bool, optional): Masks land using `label["mask_rho"] == 1`. Defaults to True.
         """
         if data_vars is None:
             data_vars = self.pred_vars
@@ -731,7 +741,7 @@ class Pactcs30Dataset(Dataset):
             fig.savefig(heads_path / f"head_{head_idx:02d}.png", dpi=dpi)
             plt.close(fig)
 
-        # --- 2. Overlay first warp head on dataset variables ---
+        # --- 2. Overlay selected warp head on dataset variables ---
         if dataset is not None:
             if data_vars is None:
                 data_vars = self.pred_vars
@@ -740,7 +750,7 @@ class Pactcs30Dataset(Dataset):
             overlay_path.mkdir(parents=True, exist_ok=True)
 
             head_idx = 21
-            f0 = f[head_idx]  # First warp head: (H_f, W_f, 2)
+            f0 = f[head_idx]  # Selected warp head: (H_f, W_f, 2)
             H_ds = dataset.sizes["eta_rho"]
             W_ds = dataset.sizes["xi_rho"]
 
@@ -835,7 +845,7 @@ class Pactcs30Dataset(Dataset):
             warp_heads (torch.Tensor): Displacement fields of shape `(B, num_heads, H, W, 2)`.
             batch_idx (int): Which batch sample of warp heads to use.
             stat_path (str | Path, optional): If provided, writes summary and per-head stats to this file.
-            min_lat (float | None): Minimum latitude (degrees) to include; excludes cells below this. Defaults to -40.0.
+            min_lat (float | None): Minimum latitude (degrees) to include; excludes cells below this. Defaults to -30.0.
 
         Returns:
             dict: Summary and per-head correlation / R statistics.

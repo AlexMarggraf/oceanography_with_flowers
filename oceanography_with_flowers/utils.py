@@ -86,6 +86,16 @@ def open_pactcs30_zarr(path, year=2010):
     return dataset.load()
 
 def open_pactcs30_nc(path, year=2010):
+    """
+    Open single preprocessed pactcs30 .nc file.
+
+    Args:
+        path (str): Path to the data file
+        year (int): Year of the simulation data
+
+    Returns:
+        xarray.Dataset: Data as a dataset
+    """
     file_path = f"{path}/pactcs30_{year}.nc"
 
     with xr.open_dataset(file_path, engine="h5netcdf") as dataset:
@@ -93,15 +103,15 @@ def open_pactcs30_nc(path, year=2010):
 
 def load_pactcs30(path, timespan=[2010], filetype="nc"):
     """
-    Load multiple pactcs30.zarr files into one dataset.
+    Load multiple yearly pactcs30 files (.nc or .zarr) into one dataset.
 
     Args:
         path (str): Path to the data files
-        timespan ([int]): List of all years the data should cover
-        file (str): The filetype of the datafiles
+        timespan (list[int]): List of all years the data should cover
+        filetype (str): File format to load ("nc" or "zarr")
 
     Returns:
-        xarray.Dataset: All data in one dataset
+        xarray.Dataset: All data concatenated along time
     """
 
     match filetype:

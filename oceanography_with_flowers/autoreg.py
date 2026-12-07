@@ -1,9 +1,32 @@
+import math
+import csv
+import argparse
+import logging
+import neuralop
+import torch
+from torch.utils.data import DataLoader
+from omegaconf import OmegaConf
+from hydra.utils import instantiate
+from pathlib import Path
+
+from oceanography_with_flowers.model import (
+    Pactcs30FNO,
+    Flower,
+    CNUnet,
+    ScOT,
+    GAOT
+)
+
+from oceanography_with_flowers.data.dataset import Pactcs30Dataset
+from oceanography_with_flowers.gaot_config import ModelConfig
+from oceanography_with_flowers.utils import RealTimeStreamHandler
+
 class AutoregFinetuner:
     def __init__(
         self,
         model,
-        model_name,
-        dls,
+        train_dls,
+        val_dl,
         loss_fn,
         optimizer,
         epochs,
@@ -14,12 +37,12 @@ class AutoregFinetuner:
     ):
 
         self.model = model
-        self.model_name = model_name
-        self.dls = dls
-        self.mask = dls[0].dataset.get_mask()
+        self.train_dls = train_dls
+        self.train_dl = None
+        self.val_dl = val_dl
+        self.mask = val_dl.dataset.get_mask()
         self.loss_fn = loss_fn
         self.optimizer = optimizer
-        self.scheduler = scheduler
         self.epochs = epochs
         self.device = device
         self.rollout = rollout
@@ -27,30 +50,32 @@ class AutoregFinetuner:
         self.gaot=gaot
         self.first_pass = True
     
-    if gaot:
-        self.latent_grid = dls[0].dataset.get_latent_grid().to(device, non_blocking=True)
-        self.real_grid = dls[0].dataset.get_real_grid().to(device, non_blocking=True)
+        if gaot:
+            self.latent_grid = val_dl.dataset.get_latent_grid().to(device, non_blocking=True)
+            self.real_grid = val_dl.dataset.get_real_grid().to(device, non_blocking=True)
 
     def train_ft(self):
         rollout_loss = 0
-        no_batches = len(self.dls[0])
+        no_batches = len(self.train_dl)
 
         self.model.train()
 
-        for (curr_state, label, metadata) in self.dls[0]:
+        for (curr_state, label, metadata) in self.train_dl:
             curr_state = curr_state.to(self.device, non_blocking=True)
             label = label.to(self.device, non_blocking=True)
             metadata = metadata.to(self.device, non_blocking=True)
 
-            for i in range(self.dls[0].dataset.rollout):
+            for i in range(self.train_dl.dataset.rollout):
                 if self.gaot:
                     curr_state = torch.cat([curr_state, metadata[:, i]], dim=-1)
                     curr_state = self.model(self.latent_grid, self.real_grid, curr_state)
+                    mask = self.mask.view(1, -1, 1).expand_as(label[:, 1])
                 else:
                     curr_state = torch.cat([curr_state, metadata[:, i]], dim=1)
                     curr_state = self.model(curr_state)
+                    mask = self.mask.expand_as(label[:, 1])
 
-            loss = self.loss_fn(curr_state[mask], label[mask])
+            loss = self.loss_fn(curr_state[mask], label[:, 1][mask])
             rollout_loss += loss.item()
             loss.backward()
 
@@ -60,18 +85,31 @@ class AutoregFinetuner:
         return rollout_loss / no_batches
     
     def validate_ft(self):
-        rollout_loss = 0
-        no_batches = len(self.dls[0])
+        total_loss = 0
+        no_batches = len(self.val_dl)
 
         self.model.eval()
 
         with torch.no_grad():
-            for (curr_state, label, metadata) in self.dls[0]:
+            for (curr_state, label, metadata) in self.val_dl:
                 curr_state = curr_state.to(self.device, non_blocking=True)
                 label = label.to(self.device, non_blocking=True)
                 metadata = metadata.to(self.device, non_blocking=True)
 
-                for i in range(self.dls[0].dataset.rollout):
+                # one-step prediction
+                if self.gaot:
+                    curr_state = torch.cat([curr_state, metadata[:, 0]], dim=-1)
+                    curr_state = self.model(self.latent_grid, self.real_grid, curr_state)
+                    mask = self.mask.view(1, -1, 1).expand_as(label[:, 0])
+                else:
+                    curr_state = torch.cat([curr_state, metadata[:, 0]], dim=1)
+                    curr_state = self.model(curr_state)
+                    mask = self.mask.expand_as(label[:, 0])
+
+                loss = self.loss_fn(curr_state[mask], label[:, 0][mask])
+                total_loss += loss.item()
+
+                for i in range(1, self.val_dl.dataset.rollout):
                     if self.gaot:
                         curr_state = torch.cat([curr_state, metadata[:, i]], dim=-1)
                         curr_state = self.model(self.latent_grid, self.real_grid, curr_state)
@@ -79,33 +117,33 @@ class AutoregFinetuner:
                         curr_state = torch.cat([curr_state, metadata[:, i]], dim=1)
                         curr_state = self.model(curr_state)
 
-                loss = self.loss_fn(curr_state[mask], label[mask])
-                rollout_loss += loss.item()
+                loss = self.loss_fn(curr_state[mask], label[:, 1][mask])
+                total_loss += loss.item()
         
-        return rollout_loss / no_batches
+        return total_loss / no_batches
 
-    def fintetune(self, weight_path, best_loss):
-        batch_size = self.dls[0].batchsize
+    def finetune(self, weight_path):
+        best_loss = float("inf")
 
-        while batch_size > 0 and self.rollout <= 12:
-            logging.info(f"Batch size and autoregressive steps: {batch_size} / {self.rollout}")
+        for i, dl in enumerate(self.train_dls):
+            self.train_dl = dl
 
-            for epoch in range(self.epchs):
+            if i == len(self.train_dls) - 1:
+                best_loss = float("inf")
+
+            for epoch in range(self.epochs):
                 rollout_loss = self.train_ft()
-                rollout_val = self.validate_ft()
+                total_loss = self.validate_ft()
 
-            batch_size = math.floor(batch_size / 2)
+                logging.info(f"rollout loss: {rollout_loss}")
+                logging.info(f"total loss: {total_loss}")
+
+                if i == len(self.train_dls) - 1 and total_loss < best_loss:
+                    best_loss = total_loss
+                    torch.save(self.model.state_dict(), weight_path / "best_ft_loss.pt")
+
             self.rollout += 1
-
-            self.dls[0].dataset.rollout = self.rollout
-            self.dls[1].dataset.rollout = self.rollout
-
-            self.dls[0].batchsize = batch_size
-            self.dls[1].batchsize =  batch_size
-
-            if rollout_val < best_loss:
-                best_loss = rollout_val
-                torch.save(self.model.state_dict(), weight_path / "best_autoreg_loss.pt")
+            self.train_dl.dataset.update_rollout(self.rollout)
 
         logging.info(f"best autoreg loss: {best_loss}")
 
@@ -117,26 +155,32 @@ def main(model_path, data_path):
     logging.info(f"model config:\n{OmegaConf.to_yaml(model_cfg)}")
     logging.info(f"data config:\n{OmegaConf.to_yaml(data_cfg)}")
 
+    mode = model_cfg.mode
+    
+    match mode:
+        case "ocean":
+            forcing_vars = None
+        case "get":
+            forcing_vars = data_cfg.forcing_vars
+        case _:
+            raise ValueError(f"Unknown mode: {mode}")
+
     path = data_cfg.path
     weight_path = data_cfg.weight_path
     filetype = data_cfg.filetype
-    forcings = data_cfg.forcings
     meta_vars = data_cfg.meta_vars
     pred_vars = data_cfg.pred_vars
     split = data_cfg.split
     delta = data_cfg.delta
     rollout = data_cfg.rollout
+    step_limit = data_cfg.step_limit
     width = data_cfg.width
     height = data_cfg.height
-
-    if forcings:
-        forcing_vars = data_cfg.forcing_vars
-    else:
-        forcing_vars = None
 
     project_name = model_cfg.project_name
     model_name = model_cfg.model_name
     run_id = model_cfg.run_id
+    epochs = model_cfg.epochs
     batch_size = model_cfg.batch_size
 
     weight_path = Path(f"{weight_path}/{model_name}/run_{run_id}")
@@ -169,7 +213,7 @@ def main(model_path, data_path):
             model = instantiate(model_cfg.model).to(device)
 
     with torch.serialization.safe_globals([torch._C._nn.gelu, neuralop.layers.spectral_convolution.SpectralConv]):
-        state_dict = torch.load(weight_path / "best_loss.pt", map_location=device, weights_only=True)
+        state_dict = torch.load(weight_path / "best_train_loss.pt", map_location=device, weights_only=True)
         state_dict.pop("_metadata", None)
         model.load_state_dict(state_dict)
     
@@ -190,12 +234,9 @@ def main(model_path, data_path):
         std = {k: float(v) for k, v in next(csv.DictReader(f)).items()}
     
     stat_vars = (mean, std)
-    dls = []
+    train_dls = []
 
-    for i, ts in enumerate(timespans):
-        logging.info(f"timespan for {i+1}. dataloader: {ts}")
-
-        ds = Pactcs30Dataset(
+    train_ds = Pactcs30Dataset(
             path,
             model_name,
             pred_vars,
@@ -205,19 +246,64 @@ def main(model_path, data_path):
             stat_vars=stat_vars,
             delta=delta,
             rollout=2,
-            autoreg=True,
-            timespan=ts,
+            timespan=timespans[0],
             filetype=filetype,
             latent_dim=latent_dim,
         )
 
-        dls.append(
+    val_ds = Pactcs30Dataset(
+            path,
+            model_name,
+            pred_vars,
+            meta_vars,
+            pad,
+            forcing_vars=forcing_vars,
+            stat_vars=stat_vars,
+            delta=delta,
+            rollout=rollout,
+            timespan=timespans[1],
+            filetype=filetype,
+            latent_dim=latent_dim,
+        )
+
+    val_dl = DataLoader(
+        val_ds,
+        batch_size=batch_size,
+        shuffle=False
+    )
+
+    curr_rollout = 2
+
+    while curr_rollout <= step_limit:
+        curr_bs = math.floor(batch_size / curr_rollout)
+
+        if curr_bs == 0:
+            break
+
+        train_dls.append(
             DataLoader(
-                ds,
-                batch_size=math.floor(batch_size / 2), 
-                shuffle=(i==0) # shuffle only training dataloader but not validation dataloader
+                train_ds,
+                batch_size=curr_bs,
+                shuffle=True
             )
         )
+
+        curr_rollout += 1
+
+    ft = AutoregFinetuner(
+        model,
+        train_dls,
+        val_dl,
+        loss_fn,
+        optimizer,
+        epochs,
+        device,
+        2,
+        step_limit,
+        gaot
+    )
+
+    ft.finetune(weight_path)
 
 if __name__ == "__main__":
     logging.basicConfig(

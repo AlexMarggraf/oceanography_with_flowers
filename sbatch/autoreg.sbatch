@@ -1,11 +1,11 @@
 #!/bin/bash
 
-#SBATCH --job-name=forcings_pf         #This is the name of your job
+#SBATCH --job-name=get_forcings_autoreg           #This is the name of your job
 #SBATCH --cpus-per-task=16                 #This is the number of cores reserved
-#SBATCH --mem=512G              #This is the memory reserved per core.
+#SBATCH --mem=512G             #This is the memory reserved per core.
 
 #SBATCH --time=24:00:00        #This is the time that your task will run
-#SBATCH --qos=dokmanic,h200-1day
+#SBATCH --qos=dokmanic,h200-1day   #You will run in this queue
 #SBATCH --partition=dokmanic-h200,h200
 #SBATCH --gres=gpu:h200:1
 #SBATCH --ntasks=1
@@ -30,11 +30,10 @@ module load CUDA/13.0
 
 #export your required environment variables below
 #################################################
-export WANDB_MODE=online
 export FORCE_CUDA=1
 export TORCHINDUCTOR_COMPILE_THREADS=1
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 #add your command lines below
 #############################
-uv run oceanography_with_flowers/train.py --model-path config/flower.yaml --data-path config/pactcs30.yaml
+uv run oceanography_with_flowers/autoreg.py --model-path config/flower.yaml --data-path config/autoreg.yaml

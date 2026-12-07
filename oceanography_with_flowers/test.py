@@ -43,12 +43,13 @@ class Tester:
         sample_days,
         img_path,
         gaot=False,
-        min_lat=-40.0
+        min_lat=-30.0
     ):
         self.model = model
         self.model_name = model_name
         self.dl = dl
         self.mask = dl.dataset.get_mask().squeeze()
+
         if min_lat is not None:
             lat_min = float(dl.dataset.lat_min)
             lat_max = float(dl.dataset.lat_max)
@@ -56,6 +57,7 @@ class Tester:
             if gaot:
                 lat = lat.flatten()
             self.mask = self.mask & (lat >= min_lat)
+            
         self.loss_fns = loss_fns
         self.device = device
         self.rollout = rollout
@@ -124,16 +126,16 @@ class Tester:
 
                     # mask actual values since loss can't be masked
                     # also transpose such that shape is [B, C, N]
-                    pred_valid = curr_state[:, self.mask, :].transpose(1, 2)
-                    label_valid = label[:, 0][:, self.mask, :].transpose(1, 2)
+                    pred_valid = curr_state[:, self.mask, :10].transpose(1, 2)
+                    label_valid = label[:, 0][:, self.mask, :10].transpose(1, 2)
                 else:
                     curr_state = torch.cat([curr_state, metadata[:, 0]], dim=1)
                     curr_state = self.model(curr_state)
                     
                     # mask actual values since loss can't be masked
                     # shape is [B, C, N] afterwards
-                    pred_valid = curr_state[:, :, self.mask]
-                    label_valid = label[:, 0][:, :, self.mask]
+                    pred_valid = curr_state[:, :10, self.mask]
+                    label_valid = label[:, 0][:, :10, self.mask]
                     
                 if self.first_pass and self.model_name == "flower":
                     self.quiver_handle.remove()
@@ -147,10 +149,16 @@ class Tester:
                     step_loss[name].append(loss.item())
 
                 if i in sample_dict.keys():
-                    one_step_pred.append(curr_state[sample_dict[i]].clone().detach().cpu())
-                    one_step_label.append(label[sample_dict[i], 0].clone().detach().cpu())
+                    if self.gaot:
+                        # B N C / B L N C
+                        one_step_pred.append(curr_state[sample_dict[i], :, :10].clone().detach().cpu())
+                        one_step_label.append(label[sample_dict[i], 0, :, :10].clone().detach().cpu())
+                    else:
+                        # B C H W / B L C H W
+                        one_step_pred.append(curr_state[sample_dict[i], :10].clone().detach().cpu())
+                        one_step_label.append(label[sample_dict[i], 0, :10].clone().detach().cpu())
 
-                for j in range(1, self.dl.dataset.rollout):
+                for j in range(1, self.rollout):
                     if self.gaot:
                         curr_state = torch.cat([curr_state, metadata[:, j]], dim=-1)
                         curr_state = self.model(self.latent_grid, self.real_grid, curr_state)
@@ -161,13 +169,13 @@ class Tester:
                 if self.gaot:
                     # mask actual values since loss can't be masked
                     # also transpose such that shape is [B, C, N]
-                    pred_valid = curr_state[:, self.mask, :].transpose(1, 2)
-                    label_valid = label[:, 1][:, self.mask, :].transpose(1, 2)
+                    pred_valid = curr_state[:, self.mask, :10].transpose(1, 2)
+                    label_valid = label[:, 1][:, self.mask, :10].transpose(1, 2)
                 else:
                     # mask actual values since loss can't be masked
                     # shape is [B, C, N] afterwards
-                    pred_valid = curr_state[:, :, self.mask]
-                    label_valid = label[:, 1][:, :, self.mask]
+                    pred_valid = curr_state[:, :10, self.mask]
+                    label_valid = label[:, 1][:, :10, self.mask]
 
                 for loss_fn in self.loss_fns:
                     loss = loss_fn(pred_valid, label_valid)
@@ -177,8 +185,14 @@ class Tester:
                     rollout_loss[name].append(loss.item())
 
                 if i in sample_dict.keys():
-                    rollout_pred.append(curr_state[sample_dict[i]].clone().detach().cpu())
-                    rollout_label.append(label[sample_dict[i], 1].clone().detach().cpu())
+                    if self.gaot:
+                        # B N C / B L N C
+                        rollout_pred.append(curr_state[sample_dict[i], :, :10].clone().detach().cpu())
+                        rollout_label.append(label[sample_dict[i], 1, :, :10].clone().detach().cpu())
+                    else:
+                        # B C H W / B L C H W
+                        rollout_pred.append(curr_state[sample_dict[i], :10].clone().detach().cpu())
+                        rollout_label.append(label[sample_dict[i], 1, :10].clone().detach().cpu())
 
             step = [self.dl.dataset.tensor_to_dataset(t) for t in one_step_pred]
             step_label = [self.dl.dataset.tensor_to_dataset(t) for t in one_step_label]
@@ -288,12 +302,21 @@ def main(model_path, data_path):
     logging.info(f"device: {device}")
     logging.info(f"model config:\n{OmegaConf.to_yaml(model_cfg)}")
     logging.info(f"data config:\n{OmegaConf.to_yaml(data_cfg)}")
+    
+    mode = model_cfg.mode
+    
+    match mode:
+        case "ocean":
+            forcing_vars = None
+        case "get":
+            forcing_vars = data_cfg.forcing_vars
+        case _:
+            raise ValueError(f"Unknown mode: {mode}")
 
     path = data_cfg.path
     weight_path = data_cfg.weight_path
     test_path = data_cfg.test_path
     filetype = data_cfg.filetype
-    forcings = data_cfg.forcings
     meta_vars = data_cfg.meta_vars
     pred_vars = data_cfg.pred_vars
     split = data_cfg.split
@@ -302,11 +325,6 @@ def main(model_path, data_path):
     rollout = data_cfg.rollout
     width = data_cfg.width
     height = data_cfg.height
-
-    if forcings:
-        forcing_vars = data_cfg.forcing_vars
-    else:
-        forcing_vars = None
 
     project_name = model_cfg.project_name
     model_name = model_cfg.model_name
@@ -345,13 +363,13 @@ def main(model_path, data_path):
             model = instantiate(model_cfg.model).to(device)
 
     with torch.serialization.safe_globals([torch._C._nn.gelu, neuralop.layers.spectral_convolution.SpectralConv]):
-        state_dict = torch.load(weight_path / "best_loss.pt", map_location=device, weights_only=True)
+        state_dict = torch.load(weight_path / "best_ft_loss.pt", map_location=device, weights_only=True)
         state_dict.pop("_metadata", None)
         model.load_state_dict(state_dict)
     
     total_params = sum(p.numel() for p in model.parameters())
     # Uncomment if you want to see the model architecture, output can be very long
-    # logging.info(f"model architecure:\n{model}")
+    # logging.info(f"model architecture:\n{model}")
     logging.info(f"total parameters: {total_params:,}")
 
     timespan = [year for year in range(split[0], split[1])]

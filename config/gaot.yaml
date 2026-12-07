@@ -1,8 +1,9 @@
 project_name: "rollout" # the weights and biases project name
 model_name: "gaot"
-run_id: "y216qfjt" # only needed for testing
+run_id: "y216qfjt" # needed for testing and autoreg finetuning
 epochs: 20
 batch_size: 4
+mode: "ocean"
 
 model:
   name: "gaot"

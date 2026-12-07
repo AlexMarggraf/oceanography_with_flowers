@@ -1,6 +1,6 @@
 project_name: "h200_rollout" # the weights and biases project name
 model_name: "flower" 
-run_id: "sv9gjd25" # only needed for testing
+run_id: "sv9gjd25" # needed for testing and autoreg finetuning
 epochs: 1
 batch_size: 25
 mode: "get"
@@ -23,7 +23,7 @@ loss_fn:
   
 optimizer:
   _target_: torch.optim.AdamW
-  lr: 3.0e-7
+  lr: 1.0e-6
   weight_decay: 1.0e-2
 
 warmup_scheduler:

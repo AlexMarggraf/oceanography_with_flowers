@@ -1,8 +1,9 @@
 project_name: "rollout" # the weights and biases project name
 model_name: "fno"
-run_id: "helao57r" # only needed for testing
+run_id: "helao57r" # needed for testing and autoreg finetuning
 epochs: 20
 batch_size: 4
+mode: "ocean"
 
 model:
   _target_: __main__.Pactcs30FNO

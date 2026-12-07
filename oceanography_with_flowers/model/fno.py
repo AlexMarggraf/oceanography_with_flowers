@@ -5,7 +5,8 @@ from neuralop.models import FNO
 class Pactcs30FNO(nn.Module):
     """
     Standard 2D FNO wrapper for pactcs30 data using neuralop.models.FNO.
-    Uses 2-layer inverted-bottleneck ChannelMLPs for lifting and projection.
+    Uses 2-layer inverted-bottleneck ChannelMLPs for lifting and projection,
+    with `positional_embedding=None` since encodings are passed in `start_channels`.
 
     Args:
         start_channels (int): Input channels (data variables + metadata encodings).
@@ -14,10 +15,6 @@ class Pactcs30FNO(nn.Module):
         modes (int): Number of Fourier modes kept along each spatial dimension.
         layers (int): Number of FNO blocks.
         norm (str | None): Normalization inside FNO blocks (default: "instance_norm").
-        positional_embedding (str | None): Defaults to None since encodings are already
-            included in start_channels. Set to "grid" to append normalized (x, y) coords.
-        domain_padding (float | None): Fractional padding (e.g. 0.1) to reduce FFT
-            wrap-around artifacts on non-periodic domains.
     """
 
     def __init__(

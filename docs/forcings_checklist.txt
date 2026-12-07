@@ -1,0 +1,60 @@
+Pipeline Checklist
+==================
+
+Model YAML mode reference:
+  mode: "ocean" -> no forcings (dim_in: 20 for grid models, 17 for gaot)
+  mode: "get"   -> [t, t+delta] forcings (dim_in: 30 for grid models, 27 for gaot)
+
+NOTE (Slurm): Wait until a queued job logs "INFO | device: cuda" in its .out
+file before editing a YAML or script that the job uses.
+
+
+1. TRAIN (sbatch/train.sbatch) — 1-step training only, saves best_train_loss.pt
+-------------------------------------------------------------------------------
+- Model YAML (config/flower.yaml, cnunet.yaml, fno.yaml, gaot.yaml, scot.yaml):
+    [ ] mode ("ocean" / "get") matches dim_in (20 vs 30; gaot: 17 vs 27) and dim_out (10)
+    [ ] epochs (e.g. 100)
+    [ ] batch_size (e.g. 25 for flower on H200)
+    [ ] optimizer.lr (e.g. 5.0e-4 or 1.0e-3; must be > decay_scheduler.eta_min)
+    [ ] decay_scheduler.eta_min (e.g. 1.0e-6)
+    [ ] optimizer.weight_decay & model.dropout_rate
+- config/pactcs30.yaml:
+    [ ] filetype: "nc" (required for "get"; "nc" or "zarr" for "ocean")
+    [ ] forcing_vars: ["sustr", "svstr", "shflux", "swrad", "swflux"]
+    [ ] delta, rollout (validation rollout), split
+- sbatch/train.sbatch:
+    [ ] #SBATCH --job-name=<unique_name>
+    [ ] --time / --qos (24:00:00 / h200-1day for full training)
+    [ ] --model-path config/<model>.yaml --data-path config/pactcs30.yaml
+
+
+2. AUTOREG FINETUNE (sbatch/autoreg.sbatch) — loads best_train_loss.pt, saves best_ft_loss.pt
+---------------------------------------------------------------------------------------------
+- Model YAML (config/<model>.yaml):
+    [ ] mode, dim_in, dim_out match the pretrained checkpoint
+    [ ] run_id set to the pretrained W&B run ID
+    [ ] epochs set to epochs PER rollout stage (e.g. 1-2, NOT 100)
+    [ ] optimizer.lr set to finetuning LR (e.g. 3.0e-7 / 1.0e-6, NOT 5.0e-4)
+    [ ] batch_size set to 1-step base batch size (autoreg.py divides by curr_rollout)
+- Checkpoint directory (oceanography_with_flowers/weights/<model>/run_<run_id>/):
+    [ ] best_train_loss.pt exists
+- config/autoreg.yaml:
+    [ ] filetype: "nc"
+    [ ] forcing_vars: ["sustr", "svstr", "shflux", "swrad", "swflux"] (must match training)
+    [ ] delta, rollout (validation rollout), step_limit (e.g. 12)
+- sbatch/autoreg.sbatch:
+    [ ] --model-path config/<model>.yaml --data-path config/autoreg.yaml
+
+
+3. TEST (sbatch/test.sbatch) — loads best_ft_loss.pt
+----------------------------------------------------
+- Model YAML (config/<model>.yaml):
+    [ ] mode, dim_in, dim_out match the trained checkpoint
+    [ ] run_id set to the W&B run ID to evaluate
+    [ ] batch_size (e.g. 25)
+- config/test.yaml:
+    [ ] filetype: "nc" (or "zarr" for zarr-trained "ocean" runs)
+    [ ] forcing_vars: ["sustr", "svstr", "shflux", "swrad", "swflux"] (must match training)
+    [ ] delta, rollout (e.g. 5 or 12), split, sample_days
+- sbatch/test.sbatch:
+    [ ] --model-path config/<model>.yaml --data-path config/test.yaml

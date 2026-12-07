@@ -14,7 +14,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 class LayerNorm(nn.Module):
-    r""" LayerNorm that supports two data formats: channels_last (default) or channels_first. 
+    r""" LayerNorm that supports two data formats: channels_first (default) or channels_last. 
     The ordering of the dimensions in the inputs. channels_last corresponds to inputs with 
     shape (batch_size, height, width, channels) while channels_first corresponds to inputs 
     with shape (batch_size, channels, height, width).
@@ -40,9 +40,9 @@ class LayerNorm(nn.Module):
 
 class Block(nn.Module):
     """
-    Implementation of the ConvNext block for the ROMS pacts30 dataset.
-    It is assumed, that the data has the shape (Batch, Channel, Width, Height).
-    Drop path is ommited since it was not experimented with.
+    Implementation of the ConvNeXt block for the ROMS pactcs30 dataset.
+    It is assumed that the data has the shape (Batch, Channel, Height, Width).
+    Drop path is omitted since it was not experimented with.
     """
 
     def __init__(
@@ -87,9 +87,10 @@ class Stage(nn.Module):
     Args:
         dim_in (int): Number of input channels.
         dim_out (int): Number of output channels.
+        depth (int): Number of ConvNeXt blocks in the stage. Default: 2.
+        mode (str): "down", "up", or "neck". Default: "down".
         layer_scale_init_value (float): Init value for Layer Scale. Default: 1e-6.
-        mode (str): Down, Up, Neck. Default: "down"
-        skip_projection (Boolean): Whether to reduce feature numbers by half.
+        skip_projection (bool): Whether to reduce feature channels by half via 1x1 conv.
     """
 
     def __init__(
@@ -137,7 +138,7 @@ class Stage(nn.Module):
     
 class CNUnet(nn.Module):
     """
-    Implementation of a ConvNeXt model for the ROMS pactsc30 dataset.
+    Implementation of a ConvNeXt U-Net model for the ROMS pactcs30 dataset.
 
     Args:
         dim_in (int): Number of input channels.

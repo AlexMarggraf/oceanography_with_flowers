@@ -1,0 +1,11 @@
+model,approach,lr,id,name,one-step VRMSE,rollout VRMSE
+flower,no forcings + pf_ft,1.0e-3,rrbzgl9m,stilted-surf,0.3427,0.4989
+flower,no forcings + pf_ft,5.0e-4,mt2d2t0y,wobbly-bush,0.3419,0.5102
+flower,pred forcings + pf_ft,1.0e-3,ypzvvvnu,serene-resonance,0.3664,0.5047
+flower,pred forcings + pf_ft,5.0e-4,rexi3zhd,faithful-fire,0.3573,0.5179
+flower,get curr + pf_ft,1.0e-3,1wxu5kqn,stellar-donkey,0.3409,0.4781
+flower,get curr + pf_ft,5.0e-4,5s8hrpb5,lilac-rain,0.3425,0.4897
+flower,get curr & future + pf_ft,1.0e-3,u241h1ii,logical-frog,0.3009,0.4772
+flower,get curr & future + pf_ft,5.0e-4,sv9gjd25,gentle-music,0.2917,0.4528
+flower,20 steps one step & rollout,5.0e-4,sv9gjd25,gentle-music,0.2897,0.4488
+flower,autoreg 7 steps,5.0e-4,sv9gjd25,gentle-music,0.2944,0.4210

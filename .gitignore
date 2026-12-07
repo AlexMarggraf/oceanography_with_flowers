@@ -25,3 +25,6 @@ oceanography_with_flowers/test/
 #slurm
 *.err
 *.out
+
+# tmp finetune script
+pf_finetune.py

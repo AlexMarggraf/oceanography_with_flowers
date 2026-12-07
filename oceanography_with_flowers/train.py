@@ -8,7 +8,6 @@ from torch.utils.data import DataLoader
 from torch.optim.lr_scheduler import (
     LinearLR,
     CosineAnnealingLR,
-    ConstantLR,
     SequentialLR
 )
 from omegaconf import OmegaConf
@@ -22,7 +21,7 @@ from oceanography_with_flowers.model import (
     GAOT
 )
 
-from oceanography_with_flower.data.dataset import Pactcs30Dataset
+from oceanography_with_flowers.data.dataset import Pactcs30Dataset
 from oceanography_with_flowers.trainer import Pactcs30Trainer
 from oceanography_with_flowers.gaot_config import ModelConfig
 from oceanography_with_flowers.utils import RealTimeStreamHandler
@@ -51,6 +50,8 @@ def main(model_path, data_path):
             forcing_vars = None
         case "get":
             forcing_vars = data_cfg.forcing_vars
+        case _:
+            raise ValueError(f"Unknown mode: {mode}")
 
     path = data_cfg.path
     meta_vars = data_cfg.meta_vars
@@ -85,7 +86,7 @@ def main(model_path, data_path):
             model = instantiate(model_cfg.model).to(device)
             pad = (pad_x, pad_y)
         case "gaot":
-            # adhereing to build pipeline of original GAOT code
+            # adhering to build pipeline of original GAOT code
             default = OmegaConf.structured(ModelConfig)
             merged = OmegaConf.merge(default, model_cfg.model)
             config = OmegaConf.to_object(merged)
@@ -114,7 +115,7 @@ def main(model_path, data_path):
     for i, ts in enumerate(timespans):
         logging.info(f"timespan for {i+1}. dataloader: {ts}")
 
-        ds_rollout = 2 if i == 0 else rollout
+        ds_rollout = 1 if i == 0 else rollout
 
         ds = Pactcs30Dataset(
             path,
@@ -144,8 +145,7 @@ def main(model_path, data_path):
 
     total_steps = len(dls[0]) * epochs
     warmup_steps = math.ceil(total_steps * 0.05) # 5% of total epochs are warmup
-    finetune_steps = math.ceil(total_steps * 0.1)
-    decay_steps = total_steps - warmup_steps - finetune_steps
+    decay_steps = total_steps - warmup_steps
     logging.info(f"scheduler steps: {warmup_steps} / {decay_steps}")
 
     warmup_scheduler = instantiate(
@@ -160,14 +160,11 @@ def main(model_path, data_path):
         T_max=decay_steps
     )
 
-    ft_factor = model_cfg.decay_scheduler.eta_min / model_cfg.optimizer.lr
-    id_scheduler = ConstantLR(optimizer, factor=ft_factor, total_iters=finetune_steps)
-
     scheduler = instantiate(
         model_cfg.scheduler,
         optimizer=optimizer,
-        schedulers=[warmup_scheduler, decay_scheduler, id_scheduler],
-        milestones=[warmup_steps, warmup_steps + decay_steps]
+        schedulers=[warmup_scheduler, decay_scheduler],
+        milestones=[warmup_steps]
     )
 
     config = OmegaConf.to_container(model_cfg, resolve=True)
